@@ -7,6 +7,7 @@ import hmac
 
 import frappe
 from docvision.telegram_bot.handlers.message_handler import handle_private_message, handle_group_message
+from docvision.telegram_bot.utils.access_control import check_bot_access
 from docvision.telegram_bot.services.telegram_service import send_telegram_message
 from docvision.telegram_bot.utils.logging import log_exception
 
@@ -47,6 +48,19 @@ def telegram_webhook():
         if not chat_id:
             return {"status": "error", "message": "No chat_id"}
         
+        # Only approved Telegram users may use the bot (Telegram Setting > Allowed Users)
+        sender = message.get('from') or {}
+        sender_name = " ".join(x for x in (sender.get('first_name'), sender.get('last_name')) if x)
+        if not check_bot_access(sender.get('id'), chat_id, sender_name):
+            # Reply in private chats, and in groups only when someone sends a photo, so groups are not spammed
+            if sender.get('id') and (chat_type == 'private' or 'photo' in message):
+                send_telegram_message(
+                    chat_id,
+                    f"Your Telegram ID {sender.get('id')} is not approved for this bot yet.\n\n"
+                    "Ask your ERPNext admin to tick Allow Access for it in Telegram Setting > Allowed Users."
+                )
+            return {"status": "ok", "message": "Not approved"}
+
         # Route to appropriate handler
         if chat_type in ['group', 'supergroup', 'channel']:
             return handle_group_message(message, chat_id)
