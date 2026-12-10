@@ -1,0 +1,167 @@
+{
+ "actions": [],
+ "creation": "2026-12-10 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "telegram_section",
+  "telegram_bot_token",
+  "webhook_secret",
+  "column_break_tg",
+  "bot_username",
+  "webhook_url",
+  "ai_section",
+  "ai_agent",
+  "receipt_section",
+  "company",
+  "branch",
+  "set_warehouse",
+  "run_as_user",
+  "submit_receipt",
+  "column_break_pr",
+  "match_open_purchase_orders",
+  "po_item_match_threshold",
+  "item_match_threshold"
+ ],
+ "fields": [
+  {
+   "default": "0",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled"
+  },
+  {
+   "fieldname": "telegram_section",
+   "fieldtype": "Section Break",
+   "label": "Telegram Bot"
+  },
+  {
+   "description": "Token from BotFather for the invoice bot. Use a separate bot from the business card scanner.",
+   "fieldname": "telegram_bot_token",
+   "fieldtype": "Password",
+   "label": "Telegram Bot Token"
+  },
+  {
+   "description": "Filled automatically. Telegram sends it with every update so the site can reject forged calls.",
+   "fieldname": "webhook_secret",
+   "fieldtype": "Password",
+   "label": "Webhook Secret"
+  },
+  {
+   "fieldname": "column_break_tg",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bot_username",
+   "fieldtype": "Data",
+   "label": "Bot Username",
+   "read_only": 1
+  },
+  {
+   "fieldname": "webhook_url",
+   "fieldtype": "Data",
+   "label": "Webhook URL",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ai_section",
+   "fieldtype": "Section Break",
+   "label": "AI"
+  },
+  {
+   "description": "Agent that reads the invoice image. It must take an {image_b64} variable and return the invoice output schema.",
+   "fieldname": "ai_agent",
+   "fieldtype": "Link",
+   "label": "AI Agent",
+   "options": "AI Agent"
+  },
+  {
+   "fieldname": "receipt_section",
+   "fieldtype": "Section Break",
+   "label": "Purchase Receipt"
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company"
+  },
+  {
+   "description": "Used when the Purchase Order does not carry a branch.",
+   "fieldname": "branch",
+   "fieldtype": "Link",
+   "label": "Branch",
+   "options": "Branch"
+  },
+  {
+   "description": "Used only for rows that have no warehouse from the Purchase Order.",
+   "fieldname": "set_warehouse",
+   "fieldtype": "Link",
+   "label": "Default Accepted Warehouse",
+   "options": "Warehouse"
+  },
+  {
+   "description": "ERP user that creates the Purchase Receipt. Needs Purchase Receipt create permission.",
+   "fieldname": "run_as_user",
+   "fieldtype": "Link",
+   "label": "Run As User",
+   "options": "User"
+  },
+  {
+   "default": "0",
+   "description": "Leave off to create a Draft for the store to review.",
+   "fieldname": "submit_receipt",
+   "fieldtype": "Check",
+   "label": "Submit Purchase Receipt"
+  },
+  {
+   "fieldname": "column_break_pr",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "description": "If the invoice has no usable PO number, match lines against the supplier's open Purchase Orders.",
+   "fieldname": "match_open_purchase_orders",
+   "fieldtype": "Check",
+   "label": "Match Supplier's Open POs When PO No Is Missing"
+  },
+  {
+   "default": "70",
+   "fieldname": "po_item_match_threshold",
+   "fieldtype": "Int",
+   "label": "PO Line Match Score (0-100)"
+  },
+  {
+   "default": "88",
+   "description": "Only used when Purchase Orders are not required in Buying Settings.",
+   "fieldname": "item_match_threshold",
+   "fieldtype": "Int",
+   "label": "Item Master Match Score (0-100)"
+  }
+ ],
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-10 16:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Docvision",
+ "name": "Invoice Bot Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -1,0 +1,116 @@
+{
+ "actions": [],
+ "autoname": "field:telegram_user_id",
+ "creation": "2026-12-10 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "telegram_user_id",
+  "full_name",
+  "telegram_username",
+  "column_break_u",
+  "allow_access",
+  "user",
+  "branch"
+ ],
+ "fields": [
+  {
+   "fieldname": "telegram_user_id",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Telegram User ID",
+   "read_only": 1,
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "full_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Full Name"
+  },
+  {
+   "fieldname": "telegram_username",
+   "fieldtype": "Data",
+   "label": "Telegram Username",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_u",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "0",
+   "description": "New Telegram users are added here with access off. Tick to let them send invoices.",
+   "fieldname": "allow_access",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Allow Access"
+  },
+  {
+   "description": "Needed for Print and Submit from Telegram. These run as this user, so the user's own Print and Submit permissions on Purchase Receipt apply. Creating the receipt runs as the bot's Run As User.",
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "label": "ERP User",
+   "options": "User"
+  },
+  {
+   "description": "When the invoice has no PO number, only this branch's open Purchase Orders are matched.",
+   "fieldname": "branch",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Store Branch",
+   "options": "Branch"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-10 12:40:00.000000",
+ "modified_by": "Administrator",
+ "module": "Docvision",
+ "name": "Invoice Bot User",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Purchase Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Stock Manager",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "show_title_field_in_link": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "full_name"
+}

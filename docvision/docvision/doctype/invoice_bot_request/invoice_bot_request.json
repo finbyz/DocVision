@@ -1,0 +1,350 @@
+{
+ "actions": [],
+ "autoname": "format:IBR-{YY}-{#####}",
+ "creation": "2026-12-10 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "status",
+  "supplier",
+  "purchase_receipt",
+  "column_break_top",
+  "invoice_bot_user",
+  "sender_name",
+  "received_on",
+  "accuracy_section",
+  "items_read",
+  "column_break_acc1",
+  "items_matched",
+  "column_break_acc2",
+  "accuracy",
+  "invoice_section",
+  "supplier_name_read",
+  "supplier_gstin_read",
+  "bill_no",
+  "bill_date",
+  "column_break_inv",
+  "po_no_read",
+  "purchase_order",
+  "invoice_total",
+  "items_section",
+  "items",
+  "reply_section",
+  "reply_message",
+  "error_message",
+  "telegram_section",
+  "chat_id",
+  "message_id",
+  "update_id",
+  "column_break_tg",
+  "file_name",
+  "file_type",
+  "invoice_file",
+  "debug_section",
+  "ai_agent",
+  "ai_model",
+  "processing_seconds",
+  "ai_response"
+ ],
+ "fields": [
+  {
+   "default": "Queued",
+   "fieldname": "status",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Status",
+   "options": "Queued\nProcessing\nCompleted\nNeeds Review\nFailed\nDuplicate",
+   "read_only": 1
+  },
+  {
+   "fieldname": "supplier",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Supplier",
+   "options": "Supplier",
+   "read_only": 1
+  },
+  {
+   "fieldname": "purchase_receipt",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Purchase Receipt",
+   "options": "Purchase Receipt",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_top",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "invoice_bot_user",
+   "fieldtype": "Link",
+   "in_standard_filter": 1,
+   "label": "Sent By",
+   "options": "Invoice Bot User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sender_name",
+   "fieldtype": "Data",
+   "label": "Sender Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "received_on",
+   "fieldtype": "Datetime",
+   "label": "Received On",
+   "read_only": 1
+  },
+  {
+   "fieldname": "accuracy_section",
+   "fieldtype": "Section Break",
+   "label": "Accuracy"
+  },
+  {
+   "fieldname": "items_read",
+   "fieldtype": "Int",
+   "label": "Items Read",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_acc1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "items_matched",
+   "fieldtype": "Int",
+   "label": "Items Matched",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_acc2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "accuracy",
+   "fieldtype": "Percent",
+   "in_list_view": 1,
+   "label": "Accuracy",
+   "read_only": 1
+  },
+  {
+   "fieldname": "invoice_section",
+   "fieldtype": "Section Break",
+   "label": "Invoice Read by AI"
+  },
+  {
+   "fieldname": "supplier_name_read",
+   "fieldtype": "Data",
+   "label": "Supplier Name Read",
+   "read_only": 1
+  },
+  {
+   "fieldname": "supplier_gstin_read",
+   "fieldtype": "Data",
+   "label": "Supplier GSTIN Read",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_no",
+   "fieldtype": "Data",
+   "in_standard_filter": 1,
+   "label": "Invoice No",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bill_date",
+   "fieldtype": "Date",
+   "label": "Invoice Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_inv",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "po_no_read",
+   "fieldtype": "Data",
+   "label": "PO No Read",
+   "read_only": 1
+  },
+  {
+   "fieldname": "purchase_order",
+   "fieldtype": "Link",
+   "label": "Purchase Order",
+   "options": "Purchase Order",
+   "read_only": 1
+  },
+  {
+   "fieldname": "invoice_total",
+   "fieldtype": "Float",
+   "label": "Invoice Total Read",
+   "read_only": 1
+  },
+  {
+   "fieldname": "items_section",
+   "fieldtype": "Section Break",
+   "label": "Items"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "Invoice Bot Request Item",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reply_section",
+   "fieldtype": "Section Break",
+   "label": "Bot Reply"
+  },
+  {
+   "fieldname": "reply_message",
+   "fieldtype": "Small Text",
+   "label": "Reply Sent",
+   "read_only": 1
+  },
+  {
+   "fieldname": "error_message",
+   "fieldtype": "Small Text",
+   "label": "Reason / Error",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "telegram_section",
+   "fieldtype": "Section Break",
+   "label": "Telegram"
+  },
+  {
+   "fieldname": "chat_id",
+   "fieldtype": "Data",
+   "label": "Chat ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "message_id",
+   "fieldtype": "Data",
+   "label": "Message ID",
+   "read_only": 1
+  },
+  {
+   "fieldname": "update_id",
+   "fieldtype": "Data",
+   "label": "Update ID",
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "column_break_tg",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "file_name",
+   "fieldtype": "Data",
+   "label": "File Name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "file_type",
+   "fieldtype": "Data",
+   "label": "File Type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "invoice_file",
+   "fieldtype": "Attach",
+   "label": "Invoice File",
+   "read_only": 1
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "debug_section",
+   "fieldtype": "Section Break",
+   "label": "AI Details"
+  },
+  {
+   "fieldname": "ai_agent",
+   "fieldtype": "Link",
+   "label": "AI Agent",
+   "options": "AI Agent",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ai_model",
+   "fieldtype": "Data",
+   "label": "AI Model",
+   "read_only": 1
+  },
+  {
+   "fieldname": "processing_seconds",
+   "fieldtype": "Float",
+   "label": "Processing Seconds",
+   "precision": "1",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ai_response",
+   "fieldtype": "Code",
+   "label": "AI Response",
+   "options": "JSON",
+   "read_only": 1
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-10 16:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Docvision",
+ "name": "Invoice Bot Request",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Purchase Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Stock Manager"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Purchase User"
+  },
+  {
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Stock User"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "bill_no",
+ "track_changes": 0
+}
