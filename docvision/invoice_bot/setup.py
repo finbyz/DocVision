@@ -71,6 +71,12 @@ def ensure_agent():
 	if not frappe.db.exists("AI Agent", AGENT_NAME):
 		llm = next((name for name in PREFERRED_LLMS if frappe.db.exists("LLM", name)), None)
 		if not llm:
+			message = (
+				f"Invoice Bot: AI Agent '{AGENT_NAME}' was not created because none of these LLMs exist: "
+				f"{', '.join(PREFERRED_LLMS)}. Add one, then click Create AI Agent in Invoice Bot Settings."
+			)
+			print(message)
+			frappe.log_error("Invoice Bot: AI Agent not created", message)
 			return
 		frappe.get_doc(
 			{
@@ -102,3 +108,4 @@ def ensure_agent():
 	if changed:
 		settings.flags.ignore_permissions = True
 		settings.save()
+	return frappe.db.exists("AI Agent", AGENT_NAME)

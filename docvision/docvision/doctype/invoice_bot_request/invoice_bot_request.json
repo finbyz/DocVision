@@ -18,6 +18,14 @@
   "items_matched",
   "column_break_acc2",
   "accuracy",
+  "ai_usage_section",
+  "ai_model",
+  "input_tokens",
+  "output_tokens",
+  "column_break_usage",
+  "total_tokens",
+  "ai_cost",
+  "cost_source",
   "invoice_section",
   "supplier_name_read",
   "supplier_gstin_read",
@@ -42,7 +50,6 @@
   "invoice_file",
   "debug_section",
   "ai_agent",
-  "ai_model",
   "processing_seconds",
   "ai_response"
  ],
@@ -72,7 +79,8 @@
    "in_list_view": 1,
    "label": "Purchase Receipt",
    "options": "Purchase Receipt",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "column_break_top",
@@ -222,7 +230,8 @@
    "fieldname": "chat_id",
    "fieldtype": "Data",
    "label": "Chat ID",
-   "read_only": 1
+   "read_only": 1,
+   "search_index": 1
   },
   {
    "fieldname": "message_id",
@@ -276,7 +285,8 @@
    "fieldname": "ai_model",
    "fieldtype": "Data",
    "label": "AI Model",
-   "read_only": 1
+   "read_only": 1,
+   "in_standard_filter": 1
   },
   {
    "fieldname": "processing_seconds",
@@ -291,10 +301,52 @@
    "label": "AI Response",
    "options": "JSON",
    "read_only": 1
+  },
+  {
+   "fieldname": "ai_usage_section",
+   "fieldtype": "Section Break",
+   "label": "AI Usage and Cost"
+  },
+  {
+   "fieldname": "input_tokens",
+   "fieldtype": "Int",
+   "label": "Input Tokens",
+   "read_only": 1
+  },
+  {
+   "fieldname": "output_tokens",
+   "fieldtype": "Int",
+   "label": "Output Tokens",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_usage",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "total_tokens",
+   "fieldtype": "Int",
+   "label": "Total Tokens",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ai_cost",
+   "fieldtype": "Float",
+   "label": "AI Cost (USD)",
+   "precision": "6",
+   "read_only": 1,
+   "in_list_view": 0
+  },
+  {
+   "fieldname": "cost_source",
+   "fieldtype": "Data",
+   "label": "Cost Source",
+   "read_only": 1,
+   "description": "Billed by provider: the exact cost the AI provider charged for this call. LiteLLM price list: an estimate from the model's published price."
   }
  ],
  "links": [],
- "modified": "2026-12-10 16:00:00.000000",
+ "modified": "2026-12-14 10:42:27.356534",
  "modified_by": "Administrator",
  "module": "Docvision",
  "name": "Invoice Bot Request",

@@ -1,7 +1,8 @@
 """Small Telegram Bot API client for the invoice bot.
 
-The bot token never leaves this module: file downloads happen here and the
-bytes, not the token-bearing URL, are passed on to the AI model.
+The bot token never leaves this module. Every request goes through `_request`,
+which turns network errors (whose text contains the token-bearing URL) into a
+TelegramError that names only the method and the error type.
 """
 
 import html
@@ -26,8 +27,16 @@ def _token():
 	return token.strip()
 
 
+def _request(http_method, path, label, **kwargs):
+	"""Send a request to the Bot API without letting the token reach error text."""
+	try:
+		return requests.request(http_method, f"{API}/{path}", **kwargs)
+	except requests.RequestException as e:
+		raise TelegramError(f"{label}: {e.__class__.__name__} (could not reach Telegram)") from None
+
+
 def call(method, timeout=15, **params):
-	response = requests.post(f"{API}/bot{_token()}/{method}", json=params, timeout=timeout)
+	response = _request("POST", f"bot{_token()}/{method}", method, json=params, timeout=timeout)
 	try:
 		data = response.json()
 	except ValueError:
@@ -66,13 +75,18 @@ def send_document(chat_id, file_name, content, caption="", reply_to=None, button
 		data["reply_parameters"] = json.dumps({"message_id": int(reply_to), "allow_sending_without_reply": True})
 	if buttons:
 		data["reply_markup"] = json.dumps({"inline_keyboard": buttons})
-	response = requests.post(
-		f"{API}/bot{_token()}/sendDocument",
+	response = _request(
+		"POST",
+		f"bot{_token()}/sendDocument",
+		"sendDocument",
 		data=data,
 		files={"document": (file_name, content, "application/pdf")},
 		timeout=60,
 	)
-	result = response.json() if response.content else {}
+	try:
+		result = response.json() if response.content else {}
+	except ValueError:
+		result = {}
 	if not result.get("ok"):
 		raise TelegramError(f"sendDocument: {result.get('description') or response.status_code}")
 	return result.get("result")
@@ -112,7 +126,7 @@ def download_file(file_id):
 	info = call("getFile", file_id=file_id)
 	if (info.get("file_size") or 0) > MAX_DOWNLOAD_BYTES:
 		raise TelegramError("File is larger than 20 MB")
-	response = requests.get(f"{API}/file/bot{_token()}/{info['file_path']}", timeout=60)
+	response = _request("GET", f"file/bot{_token()}/{info['file_path']}", "File download", timeout=60)
 	if response.status_code != 200:
 		raise TelegramError(f"File download failed: HTTP {response.status_code}")
 	return response.content

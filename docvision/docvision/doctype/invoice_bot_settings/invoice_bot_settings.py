@@ -56,7 +56,7 @@ def register_webhook():
 		url=url,
 		secret_token=settings.get_password("webhook_secret"),
 		allowed_updates=["message", "callback_query"],
-		drop_pending_updates=True,
+		drop_pending_updates=False,  # keep invoices sent while the webhook was down
 		max_connections=10,
 	)
 	frappe.db.set_single_value(
@@ -64,6 +64,19 @@ def register_webhook():
 		{"bot_username": "@" + (me.get("username") or ""), "webhook_url": url},
 	)
 	return {"bot_username": me.get("username"), "webhook_url": url}
+
+
+@frappe.whitelist()
+def create_ai_agent():
+	"""Create the Supplier Invoice Reader agent if the install patch could not."""
+	frappe.only_for("System Manager")
+	from docvision.invoice_bot.setup import AGENT_NAME, PREFERRED_LLMS, ensure_agent
+
+	if not ensure_agent():
+		frappe.throw(
+			_("Could not create the AI Agent. Add one of these LLMs first: {0}").format(", ".join(PREFERRED_LLMS))
+		)
+	return AGENT_NAME
 
 
 @frappe.whitelist()

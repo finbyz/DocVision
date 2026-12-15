@@ -3,6 +3,15 @@
 
 frappe.ui.form.on("Invoice Bot Settings", {
 	refresh(frm) {
+		if (!frm.doc.ai_agent) {
+			frm.add_custom_button(__("Create AI Agent"), () => {
+				frappe.call({
+					method: "docvision.docvision.doctype.invoice_bot_settings.invoice_bot_settings.create_ai_agent",
+					freeze: true,
+					callback: () => frm.reload_doc(),
+				});
+			});
+		}
 		frm.add_custom_button(__("Register Webhook"), () => {
 			if (frm.is_dirty()) {
 				frappe.msgprint(__("Save the settings first."));

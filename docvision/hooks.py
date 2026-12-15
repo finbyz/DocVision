@@ -140,6 +140,12 @@ doctype_list_js = {
 # Scheduled Tasks
 # ---------------
 
+scheduler_events = {
+	"cron": {
+		"*/10 * * * *": ["docvision.invoice_bot.processor.fail_stuck_requests"],
+	},
+}
+
 # scheduler_events = {
 # 	"all": [
 # 		"docvision.tasks.all"

@@ -12,7 +12,7 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from docvision.invoice_bot import matching
-from docvision.invoice_bot.extraction import ExtractionError, to_jpeg_base64
+from docvision.invoice_bot.extraction import ExtractionError, UsageTracker, to_jpeg_base64
 
 
 def po_line(name, item_code, item_name, pending_qty=1, purchase_order="PO-1", uom="Nos"):
@@ -123,6 +123,105 @@ class TestExtraction(UnitTestCase):
 			to_jpeg_base64(b"not an image", "image/jpeg")
 
 
+class TestReviewFixes(UnitTestCase):
+	def test_network_error_does_not_leak_token(self):
+		import requests
+
+		from docvision.invoice_bot import telegram
+
+		def boom(*args, **kwargs):
+			raise requests.ConnectionError(f"Max retries exceeded with url: {args[1]}")
+
+		with patch.object(telegram, "_token", return_value="SECRET-TOKEN"), patch("requests.request", side_effect=boom):
+			with self.assertRaises(telegram.TelegramError) as ctx:
+				telegram.call("getMe")
+		self.assertNotIn("SECRET-TOKEN", str(ctx.exception))
+		self.assertTrue(ctx.exception.__suppress_context__)  # traceback in Error Log has no URL either
+
+	def test_reason_shows_only_user_facing_text(self):
+		from docvision.invoice_bot.actions import reason
+
+		frappe.local.message_log = []
+		self.assertNotIn("SECRET", reason(RuntimeError("https://api.telegram.org/botSECRET/x")))
+		self.assertEqual(reason(frappe.ValidationError("Accepted qty is missing")), "Accepted qty is missing")
+
+	def test_submit_comment_failure_is_not_a_failed_submit(self):
+		from docvision.invoice_bot import actions
+
+		class Doc:
+			name = "PR-TEST"
+
+			def add_comment(self, *args):
+				raise RuntimeError("comment table locked")
+
+		with patch.object(actions, "safe_log") as log:
+			actions.add_submit_comment(Doc(), "store@example.com", "Store (Telegram 1)")  # must not raise
+		log.assert_called_once()
+
+	def test_oversized_image_is_refused(self):
+		from docvision.invoice_bot import extraction
+
+		buffer = io.BytesIO()
+		Image.new("RGB", (200, 200), "white").save(buffer, format="PNG")
+		with patch.object(extraction, "MAX_IMAGE_PIXELS", 1000):
+			with self.assertRaises(ExtractionError):
+				to_jpeg_base64(buffer.getvalue(), "image/png")
+
+	def test_very_wide_pdf_page_is_rendered_within_the_cap(self):
+		page = Image.new("RGB", (9000, 100), "white")
+		buffer = io.BytesIO()
+		page.save(buffer, format="PDF", resolution=72)  # a page 9000 points wide
+		b64, _pages = to_jpeg_base64(buffer.getvalue(), "application/pdf")
+		self.assertLessEqual(max(Image.open(io.BytesIO(base64.b64decode(b64))).size), 2400)
+
+
+class TestUsageCost(UnitTestCase):
+	def result(self, usage, meta=None, model="openrouter/openai/gpt-4.1"):
+		from langchain_core.messages import AIMessage
+		from langchain_core.outputs import ChatGeneration, LLMResult
+
+		message = AIMessage(content="{}", usage_metadata=meta) if meta else AIMessage(content="{}")
+		return LLMResult(generations=[[ChatGeneration(message=message)]], llm_output={"token_usage": usage, "model": model})
+
+	def test_billed_cost_is_used_and_summed(self):
+		tracker = UsageTracker()
+		meta = {"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200}
+		tracker.add(self.result({"cost": 0.004}, meta))
+		tracker.add(self.result({"cost": 0.001}, meta))
+		self.assertEqual((tracker.input_tokens, tracker.output_tokens), (2000, 400))
+		self.assertEqual(tracker.cost(), (0.005, "Billed by provider"))
+
+	def test_price_list_used_when_provider_gives_no_cost(self):
+		tracker = UsageTracker()
+		tracker.add(self.result({"prompt_tokens": 1_000_000, "completion_tokens": 0}))
+		with patch("litellm.cost_per_token", return_value=(2.0, 0.0)):
+			cost, source = tracker.cost()
+		self.assertEqual((cost, source), (2.0, "LiteLLM price list"))
+
+	def test_partial_provider_cost_falls_back_to_price_list(self):
+		tracker = UsageTracker()
+		meta = {"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200}
+		tracker.add(self.result({"cost": 0.004}, meta))
+		tracker.add(self.result({}, meta))
+		with patch("litellm.cost_per_token", return_value=(0.01, 0.0)):
+			self.assertEqual(tracker.cost(), (0.01, "LiteLLM price list"))
+
+	def test_set_usage_keeps_configured_model(self):
+		from docvision.invoice_bot.processor import set_usage
+
+		tracker = UsageTracker()
+		tracker.add(self.result({"cost": 0.004}, {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}, model="gpt-4.1-2025-04-14"))
+		request = frappe._dict(ai_model="openrouter/openai/gpt-4.1")
+		set_usage(request, tracker)
+		self.assertEqual(request.ai_model, "openrouter/openai/gpt-4.1")
+		self.assertEqual((request.total_tokens, request.ai_cost, request.cost_source), (15, 0.004, "Billed by provider"))
+
+	def test_unknown_model_has_no_cost(self):
+		tracker = UsageTracker()
+		tracker.add(self.result({"prompt_tokens": 10, "completion_tokens": 5}, model="someone/made-up-model"))
+		self.assertEqual(tracker.cost(), (None, "Not available"))
+
+
 class TestReplyButtons(UnitTestCase):
 	def test_draft_gets_open_print_submit_and_submitted_drops_submit(self):
 		from docvision.invoice_bot import actions
@@ -205,6 +304,17 @@ class TestWebhook(IntegrationTestCase):
 	def allow(self):
 		self.post(self.message(1, text="/start"))
 		frappe.db.set_value("Invoice Bot User", self.TELEGRAM_ID, "allow_access", 1)
+
+	def test_only_system_manager_can_link_erp_user(self):
+		self.allow()
+		doc = frappe.get_doc("Invoice Bot User", self.TELEGRAM_ID)
+		frappe.set_user("Guest")  # any user without System Manager
+		try:
+			doc.user = "Administrator"
+			with self.assertRaises(frappe.PermissionError):
+				doc.save(ignore_permissions=True)
+		finally:
+			frappe.set_user("Administrator")
 
 	def test_wrong_secret_is_rejected(self):
 		self.assertEqual(self.post(self.message(1, text="/start"), token="wrong"), {"ok": False})

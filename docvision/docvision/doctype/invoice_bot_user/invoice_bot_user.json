@@ -46,14 +46,16 @@
    "fieldtype": "Check",
    "in_list_view": 1,
    "in_standard_filter": 1,
-   "label": "Allow Access"
+   "label": "Allow Access",
+   "permlevel": 1
   },
   {
    "description": "Needed for Print and Submit from Telegram. These run as this user, so the user's own Print and Submit permissions on Purchase Receipt apply. Creating the receipt runs as the bot's Run As User.",
    "fieldname": "user",
    "fieldtype": "Link",
    "label": "ERP User",
-   "options": "User"
+   "options": "User",
+   "permlevel": 1
   },
   {
    "description": "When the invoice has no PO number, only this branch's open Purchase Orders are matched.",
@@ -65,7 +67,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-10 12:40:00.000000",
+ "modified": "2026-12-14 10:42:27.356534",
  "modified_by": "Administrator",
  "module": "Docvision",
  "name": "Invoice Bot User",
@@ -106,6 +108,22 @@
    "role": "Stock Manager",
    "share": 1,
    "write": 1
+  },
+  {
+   "role": "System Manager",
+   "permlevel": 1,
+   "read": 1,
+   "write": 1
+  },
+  {
+   "role": "Purchase Manager",
+   "permlevel": 1,
+   "read": 1
+  },
+  {
+   "role": "Stock Manager",
+   "permlevel": 1,
+   "read": 1
   }
  ],
  "show_title_field_in_link": 1,

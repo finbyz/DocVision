@@ -21,7 +21,7 @@ frappe.query_reports["Invoice Bot Accuracy"] = {
 			fieldname: "group_by",
 			label: __("Group By"),
 			fieldtype: "Select",
-			options: ["Invoice", "Supplier", "Sent By"],
+			options: ["Invoice", "Supplier", "Sent By", "Model"],
 			default: "Invoice",
 		},
 		{
@@ -41,6 +41,11 @@ frappe.query_reports["Invoice Bot Accuracy"] = {
 			label: __("Status"),
 			fieldtype: "Select",
 			options: ["", "Completed", "Needs Review", "Failed", "Duplicate"],
+		},
+		{
+			fieldname: "ai_model",
+			label: __("AI Model"),
+			fieldtype: "Data",
 		},
 	],
 };

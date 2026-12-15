@@ -130,6 +130,9 @@ def find_purchase_order(po_no_read, supplier=None):
 	return None
 
 
+MAX_PO_LINES = 2000
+
+
 def get_open_po_lines(purchase_orders=None, supplier=None, branch=None):
 	"""Pending Purchase Order lines, oldest PO first."""
 	conditions = ["po.docstatus = 1", "po.status in %(statuses)s", "poi.qty > poi.received_qty"]
@@ -146,7 +149,7 @@ def get_open_po_lines(purchase_orders=None, supplier=None, branch=None):
 	else:
 		return []
 
-	return frappe.db.sql(
+	rows = frappe.db.sql(
 		f"""
 		select poi.name, poi.parent as purchase_order, po.supplier, po.transaction_date, poi.idx,
 			poi.item_code, poi.item_name, poi.description, poi.uom, poi.rate,
@@ -155,11 +158,22 @@ def get_open_po_lines(purchase_orders=None, supplier=None, branch=None):
 		join `tabPurchase Order` po on po.name = poi.parent
 		where {" and ".join(conditions)}
 		order by po.transaction_date, po.name, poi.idx
-		limit 2000
+		limit {MAX_PO_LINES + 1}
 		""",
 		values,
 		as_dict=True,
 	)
+	if len(rows) > MAX_PO_LINES:
+		# Too many pending lines to compare: the newest are left out. Say so instead of
+		# silently reporting "No pending PO line" for those items.
+		frappe.log_error(
+			"Invoice Bot: too many pending PO lines",
+			f"More than {MAX_PO_LINES} pending Purchase Order lines for {purchase_orders or supplier}. "
+			"Only the oldest were compared; newer lines may show as not matched. "
+			"Close or complete old Purchase Orders, or ask the sender to include the PO number.",
+		)
+		rows = rows[:MAX_PO_LINES]
+	return rows
 
 
 def match_lines_to_po(lines, po_lines, threshold, preferred_po=None):

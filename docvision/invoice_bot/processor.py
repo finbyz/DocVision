@@ -8,7 +8,7 @@ import frappe
 from frappe.utils import cint, flt
 
 from docvision.invoice_bot import matching, telegram
-from docvision.invoice_bot.extraction import ExtractionError, read_invoice, to_jpeg_base64
+from docvision.invoice_bot.extraction import ExtractionError, UsageTracker, read_invoice, to_jpeg_base64
 from docvision.invoice_bot.receipt import attach_file, create_purchase_receipt, find_existing_receipt
 from docvision.invoice_bot.telegram import esc
 
@@ -29,7 +29,7 @@ def process_request(request_name, file_id):
 	started = time.monotonic()
 	frappe.set_user(settings.run_as_user or "Administrator")
 
-	state = {"pr": None, "existing": None, "pages": 1}
+	state = {"pr": None, "existing": None, "pages": 1, "usage": UsageTracker()}
 	try:
 		run(request, settings, file_id, state)
 	except (StopProcessing, ExtractionError) as e:
@@ -44,7 +44,15 @@ def process_request(request_name, file_id):
 		request.error_message = summary
 
 	request.processing_seconds = round(time.monotonic() - started, 1)
-	request.reply_message = build_reply(request, settings, state)
+	try:
+		set_usage(request, state["usage"])
+		request.reply_message = build_reply(request, settings, state)
+	except Exception:
+		safe_log_error(f"Invoice Bot: could not build reply ({request_name})")
+		request.reply_message = request.reply_message or (
+			f"⚠️ Invoice {request.name} finished with status {request.status}, but the reply could not be built. "
+			"Please check it in ERP."
+		)
 	frappe.set_user("Administrator")
 	try:
 		request.save(ignore_permissions=True)
@@ -54,7 +62,12 @@ def process_request(request_name, file_id):
 		frappe.db.rollback()
 		safe_log_error(f"Invoice Bot: could not save result ({request_name})")
 		request.db_set(
-			{"status": request.status, "error_message": request.error_message, "reply_message": request.reply_message},
+			{
+				"status": request.status,
+				"error_message": request.error_message,
+				"reply_message": request.reply_message,
+				**{field: request.get(field) for field in USAGE_FIELDS},
+			},
 			commit=True,
 		)
 	buttons = None
@@ -64,6 +77,41 @@ def process_request(request_name, file_id):
 
 		buttons = receipt_buttons(receipt)
 	telegram.send_message(request.chat_id, request.reply_message, reply_to=request.message_id, buttons=buttons)
+
+
+USAGE_FIELDS = ("ai_model", "input_tokens", "output_tokens", "total_tokens", "ai_cost", "cost_source")
+
+
+def set_usage(request, tracker):
+	"""Record what the AI call used and cost, even when processing failed later."""
+	if not (tracker.input_tokens or tracker.output_tokens):
+		return
+	cost, source = tracker.cost()
+	request.ai_model = request.ai_model or tracker.model  # keep the configured model name
+	request.input_tokens = tracker.input_tokens
+	request.output_tokens = tracker.output_tokens
+	request.total_tokens = tracker.input_tokens + tracker.output_tokens
+	request.ai_cost = cost or 0
+	request.cost_source = source
+
+
+STUCK_AFTER_MINUTES = 30  # longer than the 15 minute job timeout
+
+
+def fail_stuck_requests():
+	"""Scheduled: mark requests left in Queued or Processing (worker killed, timeout) as Failed."""
+	cutoff = frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-STUCK_AFTER_MINUTES)
+	for name in frappe.get_all(
+		"Invoice Bot Request",
+		filters={"status": ["in", ["Queued", "Processing"]], "modified": ["<", cutoff]},
+		pluck="name",
+	):
+		frappe.db.set_value(
+			"Invoice Bot Request",
+			name,
+			{"status": "Failed", "error_message": "Processing did not finish (timed out or the worker stopped)."},
+		)
+	frappe.db.commit()
 
 
 def safe_log_error(title):
@@ -84,7 +132,7 @@ def run(request, settings, file_id, state):
 		save_invoice_file(request, content, image_b64)
 		frappe.db.commit()  # keep the file even if a later step fails
 
-	data, model = read_invoice(settings.ai_agent, image_b64)
+	data, model = read_invoice(settings.ai_agent, image_b64, tracker=state["usage"])
 	request.ai_agent = settings.ai_agent
 	request.ai_model = model
 	request.ai_response = json.dumps(data, indent=1, default=str)
@@ -130,6 +178,11 @@ def run(request, settings, file_id, state):
 				"The invoice number could not be read. Send a clearer photo with the invoice number visible."
 			)
 
+		# Serialise per supplier so two people sending the same invoice at once cannot
+		# both pass the duplicate check. Commit first so the check below reads fresh
+		# data; the row lock is held until the receipt is committed or rolled back.
+		frappe.db.commit()
+		frappe.db.get_value("Supplier", supplier, "name", for_update=True)
 		existing = find_existing_receipt(supplier, request.bill_no)
 		if existing:
 			state["existing"] = existing

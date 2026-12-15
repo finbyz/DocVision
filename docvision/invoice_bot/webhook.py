@@ -15,7 +15,7 @@ from docvision.invoice_bot.telegram import esc
 
 SUPPORTED_DOCUMENT_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 ACTIVE_STATUSES = ("Queued", "Processing")
-STALE_AFTER_MINUTES = 15
+STALE_AFTER_MINUTES = 20  # longer than the 15 minute processing job timeout
 
 HELP_TEXT = (
 	"Send a photo or PDF of <b>one supplier invoice</b>. I will create a Purchase Receipt "
@@ -102,6 +102,8 @@ def handle_message(update_id, message):
 	if update_key and frappe.db.exists("Invoice Bot Request", {"update_id": update_key}):
 		return  # Telegram retried an update we already have.
 
+	# Lock this Telegram user's row so two quick messages cannot both start a job.
+	frappe.db.get_value("Invoice Bot User", bot_user.name, "name", for_update=True)
 	active = get_active_request(chat_id)
 	if active:
 		send(
@@ -125,7 +127,11 @@ def handle_message(update_id, message):
 			"file_type": attachment["mime_type"],
 		}
 	)
-	request.insert(ignore_permissions=True)
+	try:
+		request.insert(ignore_permissions=True)
+	except frappe.DuplicateEntryError:
+		frappe.db.rollback()
+		return  # a concurrent retry of the same update already created it
 
 	frappe.enqueue(
 		"docvision.invoice_bot.processor.process_request",
@@ -159,7 +165,11 @@ def get_or_create_bot_user(sender):
 			"allow_access": 0,
 		}
 	)
-	doc.insert(ignore_permissions=True)
+	try:
+		doc.insert(ignore_permissions=True)
+	except frappe.DuplicateEntryError:
+		frappe.db.rollback()  # created by a concurrent update from the same person
+		return frappe.get_doc("Invoice Bot User", telegram_id)
 	return doc
 
 

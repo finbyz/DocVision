@@ -49,7 +49,7 @@ def handle_callback(callback):
 
 	action, receipt = parts[1], parts[2]
 	bot_user = frappe.db.get_value(
-		"Invoice Bot User", str((callback.get("from") or {}).get("id")), ["name", "allow_access", "user"], as_dict=True
+		"Invoice Bot User", str((callback.get("from") or {}).get("id")), ["name", "allow_access", "user", "full_name"], as_dict=True
 	)
 	if not bot_user or not bot_user.allow_access:
 		telegram.answer_callback(callback_id, "You do not have access to this bot.", alert=True)
@@ -88,6 +88,7 @@ def handle_callback(callback):
 			erp_user=erp_user,
 			reply_to=message_id,
 			source_message=source_message,
+			tapped_by=f"{bot_user.full_name or bot_user.name} (Telegram {bot_user.name})",
 		)
 
 	elif action == "cancel":
@@ -185,7 +186,7 @@ def send_print(receipt, chat_id, erp_user, reply_to=None):
 		frappe.set_user("Administrator")
 
 
-def submit_receipt(receipt, chat_id, erp_user, reply_to=None, source_message=None):
+def submit_receipt(receipt, chat_id, erp_user, reply_to=None, source_message=None, tapped_by=None):
 	"""Submit the draft as the tapping user's ERP user and report the result."""
 	frappe.set_user(erp_user)
 	try:
@@ -198,9 +199,8 @@ def submit_receipt(receipt, chat_id, erp_user, reply_to=None, source_message=Non
 		else:
 			doc.submit()
 			frappe.db.commit()
-			doc.add_comment("Comment", f"Submitted from the Telegram invoice bot by {erp_user}.")
-			frappe.db.commit()
 			text = f"✅ Purchase Receipt <b>{esc(receipt)}</b> submitted. Stock is updated."
+			add_submit_comment(doc, erp_user, tapped_by)
 	except Exception as e:
 		frappe.db.rollback()
 		safe_log(f"Invoice Bot: submit failed ({receipt})")
@@ -214,15 +214,33 @@ def submit_receipt(receipt, chat_id, erp_user, reply_to=None, source_message=Non
 	telegram.send_message(chat_id, text, reply_to=reply_to, buttons=buttons)
 
 
+def add_submit_comment(doc, erp_user, tapped_by):
+	"""Audit note. The receipt is already submitted, so a failure here must not be reported as a failed submit."""
+	who = f"{tapped_by} as ERP user {erp_user}" if tapped_by else erp_user
+	try:
+		doc.add_comment("Comment", f"Submitted from the Telegram invoice bot by {who}.")
+		frappe.db.commit()
+	except Exception:
+		frappe.db.rollback()
+		safe_log(f"Invoice Bot: could not add submit comment ({doc.name})")
+
+
 def reason(exc):
-	"""The message ERP showed for the failure, without HTML."""
+	"""The message ERP showed for the failure, without HTML.
+
+	Only text meant for users is shown: ERP's message log, a validation or permission
+	error, or a TelegramError. Any other exception text may hold internals (for example
+	a URL with the bot token), so it is replaced with a generic line.
+	"""
 	messages = [m for m in (frappe.local.message_log or []) if m]
 	frappe.local.message_log = []
 	if messages:
 		last = messages[-1]
 		text = last.get("message") if isinstance(last, dict) else str(last)
+	elif isinstance(exc, (frappe.ValidationError, telegram.TelegramError)) and str(exc):
+		text = str(exc)
 	else:
-		text = str(exc) or exc.__class__.__name__
+		text = "An unexpected error occurred. The details are in the ERP Error Log."
 	return strip_html(frappe.as_unicode(text)).strip()[:500]
 
 
