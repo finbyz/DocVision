@@ -6,7 +6,9 @@
  "engine": "InnoDB",
  "field_order": [
   "telegram_bot_token",
-  "ai_agent"
+  "ai_agent",
+  "access_section",
+  "allowed_users"
  ],
  "fields": [
   {
@@ -19,13 +21,25 @@
    "fieldtype": "Link",
    "label": "AI Agent",
    "options": "AI Agent"
+  },
+  {
+   "fieldname": "access_section",
+   "fieldtype": "Section Break",
+   "label": "Allowed Users",
+   "description": "Only Telegram users with Allow Access ticked can use the bot. New users appear here automatically with access off."
+  },
+  {
+   "fieldname": "allowed_users",
+   "fieldtype": "Table",
+   "label": "Allowed Users",
+   "options": "Telegram Bot User"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "issingle": 1,
  "links": [],
- "modified": "2025-11-25 18:02:29.602776",
+ "modified": "2026-12-01 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Docvision",
  "name": "Telegram Setting",
