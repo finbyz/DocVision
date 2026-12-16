@@ -12,19 +12,34 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from docvision.invoice_bot import matching
-from docvision.invoice_bot.extraction import ExtractionError, UsageTracker, to_jpeg_base64
+from docvision.invoice_bot.extraction import ExtractionError, UsageTracker, add_page_messages, to_jpeg_base64, to_jpeg_pages
 
 
-def po_line(name, item_code, item_name, pending_qty=1, purchase_order="PO-1", uom="Nos"):
+def po_line(
+	name, item_code, item_name, pending_qty=1, purchase_order="PO-1", uom="Nos", description=None,
+	stock_uom=None, conversion_factor=1,
+):
 	return frappe._dict(
 		name=name,
 		purchase_order=purchase_order,
 		item_code=item_code,
 		item_name=item_name,
-		description=item_name,
+		description=description or item_name,
 		pending_qty=pending_qty,
 		uom=uom,
+		stock_uom=stock_uom or uom,
+		conversion_factor=conversion_factor,
 		rate=10,
+	)
+
+
+def casting_line(name, item_code, part, kg, pieces, purchase_order="PO-1", size='1"', klass="150#", grade="A351 CF3M"):
+	"""A casting PO line: bought by Kg, stocked by piece, like our real casting POs."""
+	short = {"END COVER": "EC", "BODY": "BD"}[part]
+	return po_line(
+		name, item_code, f"2-FBV {size.strip(chr(34))} {klass.strip('#')} RF {short} {grade.split()[-1]} IC", kg, purchase_order,
+		uom="Kg", description=f"2-FBV {size} {klass} RF {part} {grade} IC CASTING", stock_uom="Nos",
+		conversion_factor=pieces / kg,
 	)
 
 
@@ -73,6 +88,7 @@ class TestMatching(UnitTestCase):
 		po_lines = [po_line("a", "D19", "DRILL 19 MM HSS", 1)]
 		matching.match_lines_to_po(lines, po_lines, threshold=70)
 		self.assertEqual(sum(1 for line in lines if line.get("matched")), 1)
+		self.assertEqual(next(line for line in lines if not line.get("matched")).get("_used_up"), "D19")
 
 	def test_named_po_wins_over_older_po(self):
 		lines = [{"description": "DRILL 19 MM HSS", "qty": 1}]
@@ -97,6 +113,172 @@ class TestMatching(UnitTestCase):
 		self.assertIsNone(matching.parse_date("not a date"))
 
 
+class TestCastingAndMultiPO(UnitTestCase):
+	"""Delivery memos for castings: one invoice line, many PO lines; several POs per invoice."""
+
+	def test_invoice_line_is_split_over_one_piece_po_lines(self):
+		# Atul Technocast: PO has one line per piece; invoice bills 5 Nos, 5.625 Kg on one line.
+		po_lines = [casting_line(f"ec{i}", "EC1", "END COVER", 1.11, 1) for i in range(5)]
+		po_lines += [casting_line(f"bd{i}", "BD1", "BODY", 1.335, 1) for i in range(5)]
+		lines = [
+			{"description": '2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 5.625, "uom": "Kg", "pieces": 5},
+			{"description": '2 FBV 1" 150# RF BODY CF3M (KG)', "qty": 6.6, "uom": "Kg", "pieces": 5},
+		]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		end_cover, body = lines
+		self.assertEqual([a["po_line"].name for a in end_cover["allocations"]], [f"ec{i}" for i in range(5)])
+		self.assertEqual([a["po_line"].name for a in body["allocations"]], [f"bd{i}" for i in range(5)])
+		for allocation in end_cover["allocations"]:
+			self.assertAlmostEqual(allocation["qty"], 1.125)
+			self.assertEqual(allocation["pieces"], 1)
+			self.assertAlmostEqual(allocation["qty"] * allocation["conversion_factor"], 1)
+		self.assertAlmostEqual(sum(a["qty"] for a in body["allocations"]), 6.6)
+
+	def test_body_and_end_cover_are_not_confused(self):
+		self.assertGreater(matching.conflict_penalty("RF BODY CF3M", ["RF EC CF3M", "RF END COVER CF3M"]), 0)
+		self.assertEqual(matching.conflict_penalty("RF END COVER CF3M", ["RF EC CF3M"]), 0)
+
+	def test_material_grade_must_agree(self):
+		po_lines = [
+			po_line("w", "ECW", "2-FBV 1 150 RF EC WCB IC", description='2-FBV 1" 150# RF END COVER A216 WCB IC CASTING'),
+			po_line("c", "ECC", "2-FBV 1 150 RF EC CF3M IC", description='2-FBV 1" 150# RF END COVER A351 CF3M IC CASTING'),
+		]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 1}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0]["item_code"], "ECC")
+		only_wcb = [{"description": '2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 1}]
+		matching.match_lines_to_po(only_wcb, po_lines[:1], threshold=70)
+		self.assertFalse(only_wcb[0].get("matched"))
+
+	def test_size_decides_between_3_and_4_inch(self):
+		# Prathana Alloys: same PO has 3" and 4" bodies; the memo line says 4", 30 pcs, 881.1 Kg.
+		po_lines = [
+			casting_line("b3", "BD3", "BODY", 701.2, 37, size='3"', klass="300#", grade="A216 WCB"),
+			casting_line("b4", "BD4", "BODY", 391.5, 13, size='4"', klass="300#", grade="A216 WCB"),
+			casting_line("e4", "EC4", "END COVER", 344.2, 13, size='4"', klass="300#", grade="A216 WCB"),
+		]
+		lines = [{"description": '2-FBV 4" x 300# RF BODY ASTM A216 Gr. WCB CASTING', "qty": 881.1, "uom": "Kg", "pieces": 30}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0]["item_code"], "BD4")
+
+	def test_whole_lot_on_one_po_line_gets_actual_weight_per_piece(self):
+		po_lines = [casting_line("b3", "BD3", "BODY", 701.2, 37, size='3"', klass="300#", grade="A216 WCB")]
+		lines = [{"description": '2-FBV 3" x 300# RF BODY', "qty": 559.2, "uom": "Kg", "pieces": 30}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		(allocation,) = lines[0]["allocations"]
+		self.assertAlmostEqual(allocation["qty"], 559.2)
+		self.assertAlmostEqual(allocation["conversion_factor"], 30 / 559.2)
+		self.assertFalse(lines[0].get("_over"))
+
+	def test_extra_pieces_go_on_the_last_po_line_and_are_flagged(self):
+		po_lines = [casting_line(f"ec{i}", "EC1", "END COVER", 1.11, 1) for i in range(2)]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF3M', "qty": 3.3, "uom": "Kg", "pieces": 3}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([a["pieces"] for a in lines[0]["allocations"]], [1, 2])
+		self.assertTrue(lines[0]["_over"])
+
+	def test_qty_is_spread_over_lines_without_pieces(self):
+		po_lines = [po_line("a", "D19", "DRILL 19 MM HSS", 10), po_line("b", "D19", "DRILL 19 MM HSS", 10)]
+		lines = [{"description": "DRILL 19 MM HSS", "qty": 15}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([(a["po_line"].name, a["qty"]) for a in lines[0]["allocations"]], [("a", 10), ("b", 5)])
+
+	def test_each_line_goes_to_the_po_printed_on_it(self):
+		po_lines = [
+			po_line("old", "D19", "DRILL 19 MM HSS", 5, purchase_order="PO-OLD"),
+			po_line("new", "D19", "DRILL 19 MM HSS", 5, purchase_order="PO-NEW"),
+		]
+		lines = [
+			{"description": "DRILL 19 MM HSS", "qty": 5, "_po": "PO-NEW"},
+			{"description": "DRILL 19 MM HSS", "qty": 5, "_po": "PO-OLD"},
+		]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([line["purchase_order"] for line in lines], ["PO-NEW", "PO-OLD"])
+
+	def test_open_qty_is_shared_between_matching_passes(self):
+		remaining = {}
+		po_lines = [po_line("a", "D19", "DRILL 19 MM HSS", 5)]
+		first = [{"description": "DRILL 19 MM HSS", "qty": 5}]
+		matching.match_lines_to_po(first, po_lines, threshold=70, remaining=remaining)
+		second = [{"description": "DRILL 19 MM HSS", "qty": 5}]
+		matching.match_lines_to_po(second, [po_line("a", "D19", "DRILL 19 MM HSS", 5)], threshold=70, remaining=remaining)
+		self.assertFalse(second[0].get("matched"))
+
+	def test_weight_only_line_gets_estimated_whole_pieces(self):
+		po_lines = [casting_line(f"ec{i}", "EC1", "END COVER", 1.11, 1) for i in range(5)]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF3M', "qty": 5.625, "uom": "kg"}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0]["_pieces_estimated"], 5)
+		self.assertEqual([a["pieces"] for a in lines[0]["allocations"]], [1] * 5)
+
+	def test_po_rounding_does_not_make_fractional_pieces(self):
+		# 5.34 Kg pending at 0.18692 pieces/Kg is 0.998 pieces: that is one piece.
+		po_lines = [
+			po_line("old", "W6", 'GTV 6" 150# WEDGE WCB', 5.34, "PO-OLD", uom="Kg", stock_uom="Nos", conversion_factor=0.18692),
+			po_line("new", "W6", 'GTV 6" 150# WEDGE WCB', 10.72, "PO-NEW", uom="Kg", stock_uom="Nos", conversion_factor=0.18657),
+		]
+		lines = [{"description": 'GTV 6" 150# WEDGE WCB', "qty": 16.2, "uom": "Kg", "pieces": 3}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([(a["po_line"].name, a["pieces"]) for a in lines[0]["allocations"]], [("old", 1), ("new", 2)])
+
+	def test_pieces_billed_on_a_kg_po_use_amount_over_rate(self):
+		po_lines = [po_line("w", "WD", 'GTV 18" 150# WEDGE (FLEXIBLE) A216 WCB', 144, uom="Kg", stock_uom="Nos", conversion_factor=2 / 144)]
+		lines = [{"description": '18"X150# GTV (FLEXIBLE) WEDGE', "qty": 2, "uom": "Nos", "rate": 140, "amount": 20720}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		(allocation,) = lines[0]["allocations"]
+		self.assertEqual((allocation["qty"], allocation["pieces"]), (148, 2))
+
+	def test_drawing_number_matches_even_with_a_dropped_zero(self):
+		self.assertTrue(matching.drawing_matches("23T4500104_C", {"description": "WEDGE Drg No.: 23T450014_C"}))
+		self.assertFalse(matching.drawing_matches("23T4500101_C", {"description": "WEDGE Drg No.: 23T450014_C"}))
+
+	def test_supplier_wording_for_packing_and_grades(self):
+		self.assertEqual(matching.grades_in("SPW GASKET (SS-316L+GRAPHITE)"), matching.grades_in("A240 SS316L"))
+		lines = [{"description": "BRAIDED AND GRAPHITE RING SETS 132X103X15 MM", "qty": 4, "uom": "SETS"}]
+		po_lines = [po_line("p", "P085", "PACKING(2-BRD+7-DM) 132X103X15 GRAPHITE BO", 4, uom="Set")]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0].get("item_code"), "P085")
+
+	def test_heat_and_drawing_numbers_are_not_scored_as_text(self):
+		self.assertEqual(matching.clean_description('18"X150# GTV BONNET Drg No.: 23T4500102_C Heat No.: GTA-369-2'), '18" X 150# GTV BONNET')
+
+	def test_supplier_name_typo_and_legal_words(self):
+		score = matching.supplier_name_score
+		key = matching.company_key
+		self.assertGreaterEqual(score(key("Everest Tools & Hardware Stores"), key("Everst Tools & Hardware S Tores")), 90)
+		self.assertEqual(key("PRECISE TECHNOCAST PVT. LTD."), key("Precise Technocast Private Limited"))
+		self.assertLess(score(key("Atul Technocast Pvt Ltd"), key("Precise Technocast Private Limited")), 90)
+
+	def test_drawing_number_with_scanned_letters(self):
+		line = {"description": "RF FBV BODY Cust, Drg. No : BE023G001001 REV.00"}
+		self.assertTrue(matching.drawing_matches("BE023G00100I", line))
+		self.assertTrue(matching.drawing_matches("BE023G00100I", {"description": "Drg No BE023G00100"}))
+		self.assertFalse(matching.drawing_matches("BE023G02100I", line))
+
+	def test_rf_and_bw_are_different_items(self):
+		read = '2" X 300# RF FBV BODY'
+		self.assertEqual(matching.conflict_penalty(read, ['2-FBV 2" 300# RF BODY A216 WCB']), 0)
+		self.assertGreater(matching.conflict_penalty(read, ['2-FBV 2" 300# BW(40) BODY A216 WCB']), 0)
+
+	def test_piece_units_are_the_same(self):
+		from docvision.invoice_bot.processor import same_uom
+
+		self.assertTrue(same_uom("Pcs", "Nos"))
+		self.assertTrue(same_uom("SETS", "Set"))
+		self.assertFalse(same_uom("Kg", "Nos"))
+
+	def test_misread_separator_is_still_a_duplicate(self):
+		from docvision.invoice_bot import receipt
+
+		rows = [frappe._dict(name="PR-1", bill_no="GST/26-27/199")]
+		with (
+			patch.object(receipt.frappe.db, "get_value", return_value=None),
+			patch.object(receipt.frappe, "get_all", return_value=rows),
+		):
+			self.assertEqual(receipt.find_existing_receipt("Prathana", "GSTI26-27/199"), "PR-1")
+			self.assertIsNone(receipt.find_existing_receipt("Prathana", "GST/26-27/200"))
+
+
 class TestExtraction(UnitTestCase):
 	def _png(self, size=(3000, 1000)):
 		buffer = io.BytesIO()
@@ -115,6 +297,31 @@ class TestExtraction(UnitTestCase):
 		page.save(buffer, format="PDF", save_all=True, append_images=[page, page])
 		_b64, pages = to_jpeg_base64(buffer.getvalue(), "application/pdf")
 		self.assertEqual(pages, 3)
+
+	def test_pdf_gives_one_image_per_page_up_to_the_limit(self):
+		page = Image.new("RGB", (800, 1000), "white")
+		buffer = io.BytesIO()
+		page.save(buffer, format="PDF", save_all=True, append_images=[page] * 6)
+		images, total = to_jpeg_pages(buffer.getvalue(), "application/pdf")
+		self.assertEqual((len(images), total), (5, 7))
+
+	def test_extra_pages_are_added_after_the_first_image(self):
+		class Agent:
+			def __init__(self):
+				self.messages = [
+					frappe._dict(type="system", content_type="text", content="prompt"),
+					frappe._dict(type="human", content_type="image", content="base64:{image_b64}"),
+				]
+
+			def append(self, _field, row):
+				self.messages.append(frappe._dict(row))
+
+		agent = Agent()
+		add_page_messages(agent, 3)
+		self.assertEqual(
+			[row.content for row in agent.messages],
+			["prompt", "base64:{image_b64}", "base64:{page_2_b64}", "base64:{page_3_b64}"],
+		)
 
 	def test_bad_files_give_a_plain_message(self):
 		with self.assertRaises(ExtractionError):

@@ -18,45 +18,64 @@ class ExtractionError(Exception):
 	"""A problem the user should hear about in plain words."""
 
 
-def to_jpeg_base64(content, mime_type):
-	"""Return (base64_jpeg, page_count). PDFs use page 1 only in phase 1."""
-	pages = 1
-	if mime_type == "application/pdf":
-		import pypdfium2 as pdfium
+MAX_PAGES = 5  # pages sent to the AI; invoice + delivery memo + annexure fit well within this
 
-		try:
-			pdf = pdfium.PdfDocument(content)
-		except Exception:
-			raise ExtractionError("The PDF could not be opened. It may be damaged or password protected.")
-		pages = len(pdf)
-		if not pages:
+
+def to_jpeg_pages(content, mime_type, max_pages=MAX_PAGES):
+	"""Return (list of base64 JPEGs, total page count). PDFs give one JPEG per page, up to max_pages."""
+	if mime_type != "application/pdf":
+		return [_encode(_open_image(content))], 1
+
+	import pypdfium2 as pdfium
+
+	try:
+		pdf = pdfium.PdfDocument(content)
+	except Exception:
+		raise ExtractionError("The PDF could not be opened. It may be damaged or password protected.")
+	try:
+		total = len(pdf)
+		if not total:
 			raise ExtractionError("The PDF has no pages.")
-		page = pdf[0]
-		width, height = page.get_size()  # points
-		# 200 DPI, but never more than MAX_RENDER_SIDE pixels on the longest side.
-		scale = min(PDF_DPI / 72, MAX_RENDER_SIDE / max(width, height, 1))
-		image = page.render(scale=scale).to_pil()
+		images = []
+		for index in range(min(total, max_pages)):
+			page = pdf[index]
+			width, height = page.get_size()  # points
+			# 200 DPI, but never more than MAX_RENDER_SIDE pixels on the longest side.
+			scale = min(PDF_DPI / 72, MAX_RENDER_SIDE / max(width, height, 1))
+			images.append(_encode(page.render(scale=scale).to_pil()))
+		return images, total
+	finally:
 		pdf.close()
-	else:
-		try:
-			image = Image.open(io.BytesIO(content))  # reads the header only
-		except Exception:
-			raise ExtractionError("The image could not be opened. Please send a JPG or PNG.")
-		if image.width * image.height > MAX_IMAGE_PIXELS:
-			raise ExtractionError("The image is too large. Please send a normal photo or a PDF.")
-		try:
-			image.draft("RGB", (MAX_RENDER_SIDE, MAX_RENDER_SIDE))  # JPEG: decode at reduced size
-			image = ImageOps.exif_transpose(image)
-		except Image.DecompressionBombError:
-			raise ExtractionError("The image is too large. Please send a normal photo or a PDF.")
-		except Exception:
-			raise ExtractionError("The image could not be opened. Please send a JPG or PNG.")
 
+
+def to_jpeg_base64(content, mime_type):
+	"""Return (base64 JPEG of the first page, total page count)."""
+	images, total = to_jpeg_pages(content, mime_type, max_pages=1)
+	return images[0], total
+
+
+def _open_image(content):
+	try:
+		image = Image.open(io.BytesIO(content))  # reads the header only
+	except Exception:
+		raise ExtractionError("The image could not be opened. Please send a JPG or PNG.")
+	if image.width * image.height > MAX_IMAGE_PIXELS:
+		raise ExtractionError("The image is too large. Please send a normal photo or a PDF.")
+	try:
+		image.draft("RGB", (MAX_RENDER_SIDE, MAX_RENDER_SIDE))  # JPEG: decode at reduced size
+		return ImageOps.exif_transpose(image)
+	except Image.DecompressionBombError:
+		raise ExtractionError("The image is too large. Please send a normal photo or a PDF.")
+	except Exception:
+		raise ExtractionError("The image could not be opened. Please send a JPG or PNG.")
+
+
+def _encode(image):
 	image = image.convert("RGB")
 	image.thumbnail((MAX_SIDE, MAX_SIDE))
 	buffer = io.BytesIO()
 	image.save(buffer, format="JPEG", quality=88)
-	return base64.b64encode(buffer.getvalue()).decode(), pages
+	return base64.b64encode(buffer.getvalue()).decode()
 
 
 class UsageTracker:
@@ -170,28 +189,43 @@ def price_from_litellm(model, input_tokens, output_tokens):
 	return None
 
 
-def read_invoice(agent_name, image_b64, caption="", tracker=None, reference=None):
+def read_invoice(agent_name, images, caption="", tracker=None, reference=None):
 	"""Call the AI Agent and return (invoice as a plain dict, model name).
 
-	An agent linked to a hub AI Function runs that function. `reference` is the (doctype, name)
-	the AI Calls are logged against."""
+	`images` is one base64 JPEG or a list of them (one per page). An agent linked to a
+	hub AI Function runs that function, which takes one image: send it
+	images[:pages_supported(agent)]. `reference` is the (doctype, name) the AI Calls are
+	logged against. An agent on the old path gets every page: pages after the first
+	are added to its prompt in memory, after its first image, so an admin's own prompt
+	and model are kept.
+	"""
 	from finbyzai.ai.agent.agent_service import AgentService
 
 	if not agent_name:
 		frappe.throw(_("AI Agent is not set in Invoice Bot Settings."))
 
+	images = [images] if isinstance(images, str) else list(images)
 	query = "Read this supplier invoice and return the JSON."
+	if len(images) > 1:
+		query += f" It has {len(images)} pages; read all of them together as one document."
 	if caption:
 		query += f"\nNote from the sender: {caption}"
 	function = frappe.db.get_value("AI Agent", agent_name, "ai_function")
 	if function:
-		data, model = _read_with_function(function, query, image_b64, tracker, reference)
+		if len(images) > 1:
+			frappe.throw(_("The AI Function reads one page at a time."))
+		data, model = _read_with_function(function, query, images[0], tracker, reference)
 		return _clean_items(data), model
 
-	service = AgentService(agent_name)
+	agent_doc = frappe.get_doc("AI Agent", agent_name)
+	extra = {}
+	if len(images) > 1:
+		add_page_messages(agent_doc, len(images))
+		extra = {f"page_{n}_b64": image for n, image in enumerate(images[1:], start=2)}
+	service = AgentService(agent_doc)
 	try:
 		callbacks = [tracker.handler()] if tracker else None
-		response = service.invoke(query=query, image_b64=image_b64, callbacks=callbacks)
+		response = service.invoke(query=query, image_b64=images[0], callbacks=callbacks, **extra)
 	except Exception as e:
 		# The model answered with JSON that does not fit the schema (say, a null where a
 		# string is expected). The JSON itself is still usable, so read it directly.
@@ -208,6 +242,11 @@ def read_invoice(agent_name, image_b64, caption="", tracker=None, reference=None
 	if not isinstance(data, dict):
 		raise ExtractionError("The AI did not return invoice data.")
 	return _clean_items(data), service.agent_doc.llm
+
+
+def pages_supported(agent_name, max_pages=MAX_PAGES):
+	"""How many pages one reading can take: the hub AI Function sends a single image."""
+	return 1 if frappe.db.get_value("AI Agent", agent_name, "ai_function") else max_pages
 
 
 def _read_with_function(function, query, image_b64, tracker, reference):
@@ -247,6 +286,22 @@ def _read_with_function(function, query, image_b64, tracker, reference):
 def _clean_items(data):
 	data["items"] = [item for item in (data.get("items") or []) if item and (item.get("description") or "").strip()]
 	return data
+
+
+def add_page_messages(agent_doc, page_count):
+	"""Add one image message per extra page right after the agent's first image message."""
+	rows = list(agent_doc.messages)
+	position = next(
+		(i + 1 for i, row in enumerate(rows) if row.content_type == "image" and "{image_b64}" in (row.content or "")),
+		len(rows),
+	)
+	new_rows = [
+		frappe._dict(type="human", content_type="image", content=f"base64:{{page_{n}_b64}}")
+		for n in range(2, page_count + 1)
+	]
+	agent_doc.messages = []
+	for row in rows[:position] + new_rows + rows[position:]:
+		agent_doc.append("messages", {"type": row.type, "content_type": row.content_type, "content": row.content})
 
 
 def _json_from_parser_error(exc):

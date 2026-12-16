@@ -9,7 +9,9 @@
   "description_read",
   "supplier_item_code_read",
   "hsn_read",
+  "po_no_read",
   "qty",
+  "pieces",
   "uom_read",
   "rate",
   "amount",
@@ -53,11 +55,23 @@
    "read_only": 1
   },
   {
+   "fieldname": "po_no_read",
+   "fieldtype": "Data",
+   "label": "PO No (read)",
+   "read_only": 1
+  },
+  {
    "columns": 1,
    "fieldname": "qty",
    "fieldtype": "Float",
    "in_list_view": 1,
    "label": "Qty",
+   "read_only": 1
+  },
+  {
+   "fieldname": "pieces",
+   "fieldtype": "Float",
+   "label": "Pieces (read)",
    "read_only": 1
   },
   {
@@ -144,7 +158,7 @@
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-16 06:16:01.939599",
  "modified_by": "Administrator",
  "module": "Docvision",
  "name": "Invoice Bot Request Item",

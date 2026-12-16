@@ -1,5 +1,6 @@
 """Build the Purchase Receipt from matched invoice lines."""
 
+import re
 from collections import OrderedDict
 
 import frappe
@@ -20,6 +21,23 @@ def find_existing_receipt(supplier, bill_no):
 		)
 		if existing:
 			return existing
+
+	# The AI can misread a separator ("GSTI26-27/199" for "GST/26-27/199"). Same supplier
+	# and the same digits in the same order is the same invoice.
+	digits = re.sub(r"\D", "", bill_no)
+	if len(digits) < 3:
+		return None
+	for field in ("bill_no", "supplier_delivery_note"):
+		if not meta.has_field(field):
+			continue
+		for row in frappe.get_all(
+			"Purchase Receipt",
+			filters={"supplier": supplier, "docstatus": ["<", 2], field: ["like", f"%{digits[-3:]}%"]},
+			fields=["name", field],
+			limit=500,
+		):
+			if re.sub(r"\D", "", row.get(field) or "") == digits:
+				return row.name
 	return None
 
 
@@ -30,10 +48,19 @@ def create_purchase_receipt(settings, supplier, lines, header):
 	if not matched:
 		frappe.throw(_("No matched lines"))
 
+	# One invoice line can fill several PO lines (see matching.allocate); two invoice
+	# lines can also share one PO line. Sum per PO line.
 	po_lines = OrderedDict()
+	by_po_item = {}
 	for line in matched:
-		if line.get("purchase_order_item"):
-			po_lines.setdefault(line["purchase_order"], []).append(line["purchase_order_item"])
+		for allocation in line.get("allocations") or []:
+			po_line = allocation["po_line"]
+			children = po_lines.setdefault(po_line.purchase_order, [])
+			if po_line.name not in children:
+				children.append(po_line.name)
+			total = by_po_item.setdefault(po_line.name, {"qty": 0, "pieces": 0})
+			total["qty"] += flt(allocation["qty"])
+			total["pieces"] += flt(allocation.get("pieces"))
 
 	pr = None
 	for purchase_order, children in po_lines.items():
@@ -44,19 +71,24 @@ def create_purchase_receipt(settings, supplier, lines, header):
 		pr.supplier = supplier
 		pr.company = settings.company
 
-	by_po_item = {line["purchase_order_item"]: line for line in matched if line.get("purchase_order_item")}
 	for row in pr.items:
-		line = by_po_item.get(row.purchase_order_item)
-		if not line:
+		total = by_po_item.get(row.purchase_order_item)
+		if not total:
 			continue
-		qty = flt(line.get("qty")) or flt(row.qty)
+		qty = total["qty"] or flt(row.qty)
 		row.qty = qty
 		row.received_qty = qty
 		row.rejected_qty = 0
+		if total["pieces"] and qty:
+			# Castings: bought by weight, stocked by piece. The actual weight per piece
+			# differs from the PO, so the conversion factor is set from this delivery.
+			row.conversion_factor = total["pieces"] / qty
 		row.stock_qty = qty * flt(row.conversion_factor or 1)
+		if row.meta.has_field("received_stock_qty"):
+			row.received_stock_qty = row.stock_qty
 
 	for line in matched:
-		if line.get("purchase_order_item"):
+		if line.get("allocations"):
 			continue
 		pr.append(
 			"items",
@@ -88,6 +120,17 @@ def create_purchase_receipt(settings, supplier, lines, header):
 
 	if not po_lines:
 		pr.run_method("set_missing_values")
+
+	# Fixed "Actual" charges on the PO (testing, freight) are for the whole order, but
+	# ERPNext copies them in full to every receipt. Leave them out; the store adds the
+	# charges this invoice actually bills. Set to zero rather than removed, because the
+	# GST rows are "On Previous Row Total" and point at them.
+	fixed = [row for row in pr.get("taxes") or [] if row.charge_type == "Actual" and flt(row.tax_amount)]
+	if fixed:
+		pr.flags.dropped_charges = [(row.account_head, flt(row.tax_amount)) for row in fixed]
+		for row in fixed:
+			row.tax_amount = 0
+		pr.calculate_taxes_and_totals()
 
 	pr.insert()
 	if settings.submit_receipt:
