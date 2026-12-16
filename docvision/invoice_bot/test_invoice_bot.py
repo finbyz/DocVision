@@ -430,3 +430,76 @@ class TestWebhook(IntegrationTestCase):
 		update["message"]["chat"]["type"] = "group"
 		self.post(update)
 		self.assertFalse(self.queued or self.sent)
+
+
+class TestHubReader(IntegrationTestCase):
+	"""The reading runs as the hub AI Function supplier_invoice_reader (TASK41818)."""
+
+	def linked_agent(self):
+		from docvision.invoice_bot import setup
+
+		setup.ensure_agent()
+		frappe.db.set_value("AI Agent", setup.AGENT_NAME, "ai_function", setup.FUNCTION_NAME)
+		# the old engine would make a real model call
+		blocked = patch("finbyzai.ai.agent.agent_service.AgentService.invoke", side_effect=AssertionError("old engine"))
+		blocked.start()
+		self.addCleanup(blocked.stop)
+		return setup.AGENT_NAME
+
+	def test_function_keeps_the_agents_prompt_and_schema(self):
+		from docvision.invoice_bot import setup
+
+		(prompt,) = setup.prompts()
+		(function,) = setup.functions()
+		self.assertEqual((prompt["system"], prompt["user"]), (setup.SYSTEM_PROMPT, "{{ query }}"))
+		self.assertEqual((function["kind"], function["output_schema"]), ("JSON", setup.OUTPUT_SCHEMA))
+		self.assertEqual(function["temperature"], 0)
+
+	def test_agent_links_to_the_function_unless_its_prompt_was_changed(self):
+		from docvision.invoice_bot import setup
+
+		setup.ensure_agent()
+		self.assertEqual(frappe.db.get_value("AI Agent", setup.AGENT_NAME, "ai_function"), setup.FUNCTION_NAME)
+		self.assertEqual(frappe.db.get_value("AI Function", setup.FUNCTION_NAME, "engine"), "docvision")
+
+		message = {"parent": setup.AGENT_NAME, "type": "system"}
+		self.addCleanup(frappe.db.set_value, "Chat Message", message, "content", setup.SYSTEM_PROMPT)
+		self.addCleanup(frappe.db.set_value, "AI Agent", setup.AGENT_NAME, "ai_function", setup.FUNCTION_NAME)
+		frappe.db.set_value("AI Agent", setup.AGENT_NAME, "ai_function", None)
+		frappe.db.set_value("Chat Message", message, "content", "Our own prompt")
+		setup.ensure_agent()
+		self.assertFalse(frappe.db.get_value("AI Agent", setup.AGENT_NAME, "ai_function"))
+
+	def test_linked_agent_reads_through_the_function_and_counts_usage(self):
+		from docvision.invoice_bot import extraction, setup
+
+		self.linked_agent()
+		call = frappe.get_doc(
+			{
+				"doctype": "AI Call", "status": "Success", "model": "openrouter/openai/gpt-4.1", "input_tokens": 1200,
+				"output_tokens": 300, "cost": 0.0042, "cost_source": "Provider",
+			}
+		)
+		call.flags.ignore_mandatory = call.flags.ignore_links = True
+		call.insert(ignore_permissions=True)
+		output = {"is_invoice": True, "items": [{"description": "Ball valve 2in", "qty": 4}, {"description": " ", "qty": 0}]}
+		tracker = UsageTracker()
+		with patch("finbyzai.hub.functions.run_function", return_value={"output": output, "ai_call": call.name}) as run:
+			data, model = extraction.read_invoice(setup.AGENT_NAME, "AAAA", caption="urgent", tracker=tracker)
+		name, inputs = run.call_args.args
+		self.assertEqual(name, setup.FUNCTION_NAME)
+		self.assertEqual(inputs["image_url"], "data:image/jpeg;base64,AAAA")
+		self.assertIn("urgent", inputs["query"])
+		self.assertEqual([item["description"] for item in data["items"]], ["Ball valve 2in"])
+		self.assertEqual(model, "openrouter/openai/gpt-4.1")
+		self.assertEqual((tracker.input_tokens, tracker.output_tokens), (1200, 300))
+		self.assertEqual(tracker.cost(), (0.0042, "AI Call (Provider)"))
+
+	def test_too_large_image_is_refused_before_the_call(self):
+		from docvision.invoice_bot import extraction, setup
+
+		self.linked_agent()
+		with patch("finbyzai.hub.functions.run_function") as run, patch("finbyzai.hub.functions.MAX_IMAGE_URL_LENGTH", 10):
+			with self.assertRaises(ExtractionError):
+				extraction.read_invoice(setup.AGENT_NAME, "A" * 100)
+		run.assert_not_called()

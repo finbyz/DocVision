@@ -132,7 +132,9 @@ def run(request, settings, file_id, state):
 		save_invoice_file(request, content, image_b64)
 		frappe.db.commit()  # keep the file even if a later step fails
 
-	data, model = read_invoice(settings.ai_agent, image_b64, tracker=state["usage"])
+	data, model = read_invoice(
+		settings.ai_agent, image_b64, tracker=state["usage"], reference=(request.doctype, request.name)
+	)
 	request.ai_agent = settings.ai_agent
 	request.ai_model = model
 	request.ai_response = json.dumps(data, indent=1, default=str)

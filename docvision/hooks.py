@@ -6,6 +6,10 @@ app_email = "info@finbyz.tech"
 app_license = "gpl-3.0"
 required_apps = ["finbyz/finbyzai"]
 
+# the Invoice Bot reads invoices with a hub AI Function (FinByzAI hub)
+finbyzai_prompts = ["docvision.invoice_bot.setup.prompts"]
+finbyzai_functions = ["docvision.invoice_bot.setup.functions"]
+
 # Includes in <head>
 # ------------------
 

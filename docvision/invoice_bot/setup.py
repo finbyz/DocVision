@@ -1,10 +1,17 @@
-"""Default AI Agent for the invoice bot. Admins can change the model or prompt in Desk."""
+"""Default AI Agent for the invoice bot.
+
+The reading runs as the hub AI Function supplier_invoice_reader (FinByzAI hub, TASK41818):
+each call is an AI Call with its tokens and cost, under the hub's budgets. The AI Agent stays
+as the link Invoice Bot Settings points to. Admins change the model or prompt on the AI
+Function and its AI Prompt.
+"""
 
 import json
 
 import frappe
 
 AGENT_NAME = "Supplier Invoice Reader"
+FUNCTION_NAME = "supplier_invoice_reader"
 PREFERRED_LLMS = (
 	"openrouter/openai/gpt-4.1",
 	"openai/gpt-4.1",
@@ -63,17 +70,42 @@ OUTPUT_SCHEMA = {
 }
 
 
+def prompts():
+	"""Hub hook finbyzai_prompts."""
+	return [{"name": FUNCTION_NAME, "category": "Invoice Bot", "system": SYSTEM_PROMPT, "user": "{{ query }}"}]
+
+
+def functions():
+	"""Hub hook finbyzai_functions. The image goes along as the `image_url` input."""
+	return [
+		{
+			"name": FUNCTION_NAME,
+			"kind": "JSON",
+			"prompt": FUNCTION_NAME,
+			"output_schema": OUTPUT_SCHEMA,
+			"temperature": 0,
+			"max_tokens": 8000,
+			"timeout": 180,
+			"models": list(PREFERRED_LLMS),  # Flow Models carry the old LLM names
+			"description": "Reads a supplier invoice or delivery challan image for the Invoice Bot.",
+		}
+	]
+
+
 def ensure_agent():
 	"""Create the default agent and settings links when missing. Safe to run again."""
 	if not frappe.db.exists("DocType", "AI Agent"):
 		return
 
-	if not frappe.db.exists("AI Agent", AGENT_NAME):
+	function = _ensure_function()
+	if frappe.db.exists("AI Agent", AGENT_NAME):
+		_link_unchanged_agent(function)
+	else:
 		llm = next((name for name in PREFERRED_LLMS if frappe.db.exists("LLM", name)), None)
-		if not llm:
+		if not (function or llm):
 			message = (
-				f"Invoice Bot: AI Agent '{AGENT_NAME}' was not created because none of these LLMs exist: "
-				f"{', '.join(PREFERRED_LLMS)}. Add one, then click Create AI Agent in Invoice Bot Settings."
+				f"Invoice Bot: AI Agent '{AGENT_NAME}' was not created: the AI Function {FUNCTION_NAME} "
+				f"could not be made and none of these LLMs exist: {', '.join(PREFERRED_LLMS)}."
 			)
 			print(message)
 			frappe.log_error("Invoice Bot: AI Agent not created", message)
@@ -82,7 +114,8 @@ def ensure_agent():
 			{
 				"doctype": "AI Agent",
 				"title": AGENT_NAME,
-				"llm_provider": frappe.db.get_value("LLM", llm, "provider"),
+				"ai_function": function,
+				"llm_provider": frappe.db.get_value("LLM", llm, "provider") if llm else None,
 				"llm": llm,
 				"agent_type": "LangChain Chain",
 				"temperature": 0,
@@ -109,3 +142,23 @@ def ensure_agent():
 		settings.flags.ignore_permissions = True
 		settings.save()
 	return frappe.db.exists("AI Agent", AGENT_NAME)
+
+
+def _ensure_function():
+	"""The hub function, synced now if the hub's after_migrate has not made it yet."""
+	if not frappe.db.exists("AI Function", FUNCTION_NAME):
+		from finbyzai.hub import registry
+
+		registry.sync()
+	return FUNCTION_NAME if frappe.db.exists("AI Function", FUNCTION_NAME) else None
+
+
+def _link_unchanged_agent(function):
+	"""Move the agent this app made to the hub function, unless an admin changed its prompt."""
+	agent = frappe.get_doc("AI Agent", AGENT_NAME)
+	if agent.ai_function or agent.flow_agent or not function:
+		return
+	system = "\n\n".join(m.content or "" for m in agent.messages if m.type == "system")
+	if system.strip() != SYSTEM_PROMPT.strip():
+		return
+	frappe.db.set_value("AI Agent", AGENT_NAME, "ai_function", function)

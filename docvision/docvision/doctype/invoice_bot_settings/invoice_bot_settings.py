@@ -74,7 +74,7 @@ def create_ai_agent():
 
 	if not ensure_agent():
 		frappe.throw(
-			_("Could not create the AI Agent. Add one of these LLMs first: {0}").format(", ".join(PREFERRED_LLMS))
+			_("Could not create the AI Agent. Add one of these Flow Models first: {0}").format(", ".join(PREFERRED_LLMS))
 		)
 	return AGENT_NAME
 

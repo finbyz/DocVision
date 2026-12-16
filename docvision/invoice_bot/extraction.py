@@ -1,4 +1,4 @@
-"""Turn the invoice file into one JPEG and read it with the configured AI Agent."""
+"""Turn the invoice file into one JPEG and read it with the configured AI Agent or its hub AI Function."""
 
 import base64
 import json
@@ -69,6 +69,7 @@ class UsageTracker:
 		self.provider_cost = 0.0
 		self.calls = 0
 		self.calls_with_cost = 0
+		self.cost_label = "Billed by provider"
 
 	def handler(self):
 		from langchain_core.callbacks import BaseCallbackHandler
@@ -111,11 +112,29 @@ class UsageTracker:
 			self.provider_cost += float(cost)
 			self.calls_with_cost += 1
 
+	def add_ai_calls(self, names):
+		"""Usage from hub AI Call rows. Their cost is the provider's figure or the hub's price."""
+		rows = frappe.get_all(
+			"AI Call",
+			filters={"name": ("in", names)},
+			fields=["model", "input_tokens", "output_tokens", "cost", "cost_source"],
+			order_by="creation asc",
+		)
+		for row in rows:
+			self.calls += 1
+			self.model = row.model or self.model
+			self.input_tokens += int(row.input_tokens or 0)
+			self.output_tokens += int(row.output_tokens or 0)
+			if row.cost is not None and row.cost_source not in (None, "", "Unknown"):
+				self.provider_cost += float(row.cost)
+				self.calls_with_cost += 1
+				self.cost_label = f"AI Call ({row.cost_source})"
+
 	def cost(self):
 		"""(cost in USD or None, where the figure came from)."""
 		# Use the billed figure only when every call reported it, else it would be too low.
 		if self.calls and self.calls_with_cost == self.calls:
-			return round(self.provider_cost, 6), "Billed by provider"
+			return round(self.provider_cost, 6), self.cost_label
 		price = price_from_litellm(self.model, self.input_tokens, self.output_tokens)
 		if price:
 			return round(price, 6), "LiteLLM price list"
@@ -151,17 +170,25 @@ def price_from_litellm(model, input_tokens, output_tokens):
 	return None
 
 
-def read_invoice(agent_name, image_b64, caption="", tracker=None):
-	"""Call the AI Agent and return the invoice as a plain dict."""
+def read_invoice(agent_name, image_b64, caption="", tracker=None, reference=None):
+	"""Call the AI Agent and return (invoice as a plain dict, model name).
+
+	An agent linked to a hub AI Function runs that function. `reference` is the (doctype, name)
+	the AI Calls are logged against."""
 	from finbyzai.ai.agent.agent_service import AgentService
 
 	if not agent_name:
 		frappe.throw(_("AI Agent is not set in Invoice Bot Settings."))
 
-	service = AgentService(agent_name)
 	query = "Read this supplier invoice and return the JSON."
 	if caption:
 		query += f"\nNote from the sender: {caption}"
+	function = frappe.db.get_value("AI Agent", agent_name, "ai_function")
+	if function:
+		data, model = _read_with_function(function, query, image_b64, tracker, reference)
+		return _clean_items(data), model
+
+	service = AgentService(agent_name)
 	try:
 		callbacks = [tracker.handler()] if tracker else None
 		response = service.invoke(query=query, image_b64=image_b64, callbacks=callbacks)
@@ -180,9 +207,46 @@ def read_invoice(agent_name, image_b64, caption="", tracker=None):
 		data = frappe.parse_json(str(response))
 	if not isinstance(data, dict):
 		raise ExtractionError("The AI did not return invoice data.")
+	return _clean_items(data), service.agent_doc.llm
 
+
+def _read_with_function(function, query, image_b64, tracker, reference):
+	"""Run the hub function with the image as a data URL. Each model call is an AI Call."""
+	from finbyzai.hub.functions import MAX_IMAGE_URL_LENGTH, run_function
+
+	image_url = f"data:image/jpeg;base64,{image_b64}"
+	if len(image_url) > MAX_IMAGE_URL_LENGTH:
+		# the function would send the text alone, and the model would read nothing
+		raise ExtractionError("The image is too large to read. Please send a smaller photo or a PDF.")
+	doctype, name = reference or (None, None)
+	started = frappe.utils.now()
+	result = {}
+	try:
+		result = run_function(
+			function, {"query": query, "image_url": image_url}, reference_doctype=doctype, reference_name=name
+		)
+	finally:
+		# usage counts even when the call fails; the function may call twice (a JSON repair,
+		# or the fallback model), so with a reference every AI Call since the start is read
+		calls = [result.get("ai_call")]
+		if name:
+			calls = frappe.get_all(
+				"AI Call",
+				filters={"reference_doctype": doctype, "reference_name": name, "creation": (">=", started)},
+				pluck="name",
+			)
+		if tracker and any(calls):
+			tracker.add_ai_calls([call for call in calls if call])
+	data = result.get("output")
+	if not isinstance(data, dict):
+		raise ExtractionError("The AI did not return invoice data.")
+	model = frappe.db.get_value("AI Call", result.get("ai_call"), "model") if result.get("ai_call") else None
+	return dict(data), model or frappe.db.get_value("AI Function", function, "model")
+
+
+def _clean_items(data):
 	data["items"] = [item for item in (data.get("items") or []) if item and (item.get("description") or "").strip()]
-	return data, service.agent_doc.llm
+	return data
 
 
 def _json_from_parser_error(exc):
