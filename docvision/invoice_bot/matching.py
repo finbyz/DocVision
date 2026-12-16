@@ -143,13 +143,37 @@ def expand(text):
 	return " ".join(SYNONYMS.get(word, word) for word in text.split() if word not in NOISE)
 
 
+def complete_cut_words(text, read):
+	"""Item names cut short by the name length limit ("... RF END C" for "... RF END COVER"):
+	a cut word that starts the next word on the invoice line is taken as that word."""
+	words, read_words = text.split(), read.split()
+	if not words or not read_words:
+		return text
+	for i, word in enumerate(words):
+		if word in read_words or not word.isalpha():
+			continue
+		last = i == len(words) - 1
+		if not last and len(word) < 3:
+			continue
+		previous = words[i - 1] if i else None
+		if previous in read_words:
+			following = read_words.index(previous) + 1
+			if following < len(read_words) and read_words[following].startswith(word):
+				words[i] = read_words[following]
+				continue
+		starts = {w for w in read_words if w.startswith(word)}
+		if len(word) >= 3 and len(starts) == 1:
+			words[i] = starts.pop()
+	return " ".join(words)
+
+
 def line_score(read, candidate_texts, strict=False):
 	"""0-100 similarity between an invoice line and the best of the candidate's texts."""
 	penalty = conflict_penalty(read, candidate_texts)
 	read = expand(read)
 	best = 0
 	for text in candidate_texts:
-		text = expand(text)
+		text = complete_cut_words(expand(text), read)
 		if not text or not read:
 			continue
 		if strict:
@@ -372,6 +396,18 @@ def get_open_po_lines(purchase_orders=None, supplier=None, branch=None):
 	return rows
 
 
+PO_NAME_RE = re.compile(r"\b[A-Z]{2}\d{7}(?:-\d+)?\b")
+
+
+def looks_like_our_po(text):
+	"""Our PO numbers look like SD2600440 (series letters + 7 digits)."""
+	return bool(PO_NAME_RE.search(norm_code_keep_dash(text)))
+
+
+def norm_code_keep_dash(text):
+	return re.sub(r"[^A-Z0-9\-]", " ", (text or "").upper())
+
+
 def match_lines_to_po(lines, po_lines, threshold, preferred_po=None, remaining=None):
 	"""Assign invoice lines to pending PO lines. Mutates `lines` with match results.
 
@@ -398,8 +434,10 @@ def match_lines_to_po(lines, po_lines, threshold, preferred_po=None, remaining=N
 		for pi, po_line in enumerate(po_lines):
 			if code and code == norm_code(po_line.item_code):
 				score = 100.0
+			elif conflict_penalty(read, [po_line.item_name, po_line.description]):
+				continue  # a clear clash (3" vs 4", BODY vs END COVER, CF3M vs CF8M, RF vs BW) is never this item
 			elif drawing_matches(po_line.get("drawing_no"), line):
-				score = 100.0 - conflict_penalty(line.get("description") or "", [po_line.item_name, po_line.description])
+				score = 100.0
 				line.setdefault("_by_drawing", set()).add(po_line.item_code)
 			else:
 				score = line_score(read, [po_line.item_name, po_line.description, po_line.item_code])

@@ -267,6 +267,36 @@ class TestCastingAndMultiPO(UnitTestCase):
 		self.assertTrue(same_uom("SETS", "Set"))
 		self.assertFalse(same_uom("Kg", "Nos"))
 
+	def test_cut_item_names_inside_one_po(self):
+		# ERP item names cut short; the invoice prints the full wording.
+		po_lines = [
+			po_line("a", "EC", '4496 2 FBV 1" 150# RF END C', 5, "PO-A", uom="Kg"),
+			po_line("b", "BD", '4496 2 FBV 1" 150# RF BODY CF3M (KG)', 5, "PO-A", uom="Kg"),
+		]
+		lines = [
+			{"description": '4496 2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 5, "uom": "Kg", "_po": "PO-A"},
+			{"description": '4496 2 FBV 1" 150# RF BODY CF3M', "qty": 5, "uom": "Kg", "_po": "PO-A"},
+		]
+		matching.match_lines_to_po(lines, po_lines, threshold=45, preferred_po="PO-A")
+		self.assertEqual([l.get("item_code") for l in lines], ["EC", "BD"])
+		self.assertEqual(matching.complete_cut_words("RF END C", "RF END COVER CF3M"), "RF END COVER")
+
+	def test_clash_rules_an_item_out_even_with_a_low_bar(self):
+		po_lines = [po_line("a", "EC3M", '2-FBV 1" 150# RF END COVER A351 CF3M', 5, uom="Kg")]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF8M', "qty": 5, "uom": "Kg"}]
+		matching.match_lines_to_po(lines, po_lines, threshold=45)
+		self.assertFalse(lines[0].get("matched"))
+
+	def test_po_number_shape_and_missing_po_message(self):
+		from docvision.invoice_bot.processor import missing_po_message
+
+		self.assertTrue(matching.looks_like_our_po("PO NO: SD2600440 DT 05/08"))
+		self.assertFalse(matching.looks_like_our_po("PD0211/26-27"))
+		text = missing_po_message({"SD2611111": ["2", "3"]})
+		self.assertIn("SD2611111", text)
+		self.assertIn("line 2, 3", text)
+		self.assertIn("not added", text)
+
 	def test_misread_separator_is_still_a_duplicate(self):
 		from docvision.invoice_bot import receipt
 
