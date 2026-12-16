@@ -212,6 +212,8 @@ def run(request, settings, file_id, state, as_printed=False):
 		for idx, item in enumerate(data.get("items") or [], start=1)
 	]
 
+	if not lines and request.instructions_applied:
+		raise StopProcessing("All lines were left out as you asked, so nothing was created.")
 	if data.get("is_invoice") is False:
 		raise StopProcessing("This does not look like a supplier invoice.")
 	if not lines:
