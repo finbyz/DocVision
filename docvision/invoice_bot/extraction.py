@@ -18,6 +18,7 @@ class ExtractionError(Exception):
 	"""A problem the user should hear about in plain words."""
 
 
+MAX_INSTRUCTION_CHARS = 1000  # longest caption or answer passed to the AI
 MAX_PAGES = 5  # pages sent to the AI; invoice + delivery memo + annexure fit well within this
 
 
@@ -189,7 +190,7 @@ def price_from_litellm(model, input_tokens, output_tokens):
 	return None
 
 
-def read_invoice(agent_name, images, caption="", tracker=None, reference=None):
+def read_invoice(agent_name, images, caption="", tracker=None, reference=None, question="", answer=""):
 	"""Call the AI Agent and return (invoice as a plain dict, model name).
 
 	`images` is one base64 JPEG or a list of them (one per page). An agent linked to a
@@ -209,7 +210,15 @@ def read_invoice(agent_name, images, caption="", tracker=None, reference=None):
 	if len(images) > 1:
 		query += f" It has {len(images)} pages; read all of them together as one document."
 	if caption:
-		query += f"\nNote from the sender: {caption}"
+		query += (
+			"\n\nInstructions from the store person who sent this invoice "
+			f"(follow them over what is printed):\n{caption.strip()[:MAX_INSTRUCTION_CHARS]}"
+		)
+	if question and answer:
+		query += (
+			f"\n\nYou asked the store: {question.strip()}\nThe store answered: {answer.strip()[:MAX_INSTRUCTION_CHARS]}\n"
+			"Apply the answer. Ask again only if the answer still leaves it impossible to decide."
+		)
 	function = frappe.db.get_value("AI Agent", agent_name, "ai_function")
 	if function:
 		if len(images) > 1:

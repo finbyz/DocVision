@@ -7,3 +7,4 @@
 docvision.patches.v16.create_invoice_bot_agent
 docvision.patches.v16.link_invoice_bot_agent
 docvision.patches.v16.update_invoice_bot_agent_for_pages
+docvision.patches.v16.update_invoice_bot_agent_for_instructions

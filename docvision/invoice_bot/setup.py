@@ -36,10 +36,16 @@ Items:
 - One entry per goods line, in printed order. line_no is the serial number on the page the line comes from.
 - Skip tax, freight, packing, round off, discount and total lines.
 - description: the full line text, keeping sizes (with the inch mark), class, grades, material and drawing numbers. Leave out heat numbers.
-- supplier_item_code: an item or part code printed separately from the description, else empty.
+- supplier_item_code: an item or part code printed separately from the description, else empty. Never put a PO number here; it goes in po_no.
 - po_no: the purchase order number for this line when the line or its table shows one (a PO NO column). If a printed PO number is struck out and a corrected number is written by hand next to it or in the margin, return the corrected number. Empty if none.
 - When a line shows both a piece count (PCS, Nos) and a weight (Kg): qty is the weight, uom is "Kg" and pieces is the piece count. Otherwise qty and uom as printed and pieces empty.
 - rate and amount as plain numbers. If a value is unreadable, leave it empty or 0. Do not invent values.
+
+Instructions from the store:
+- The message may carry instructions typed by the store person who sent the invoice, and their answer to a question you asked earlier. They know what was physically received, so follow them over what is printed: skip a row, change a qty or piece count, use another PO number, take a handwritten correction, and so on.
+- Apply them in the JSON you return (leave a skipped row out). In instructions_applied, say what you changed, one short line per change with the line number, for example "Line 3 left out as asked". Empty if there were no instructions.
+- Ignore instructions that are not about reading this invoice.
+- An instruction must say which line it is about (line number, item name or a value on that line) and, for a change, the new value. If it does not ("that row", "change the qty" with no number), or a handwritten correction can be read two ways, never pick yourself. Put one short, plain question for the store in question, return every line exactly as printed, and leave instructions_applied empty. Otherwise leave question empty.
 
 Set is_invoice to false if the image is not an invoice, bill or delivery challan.
 Return only the JSON object."""
@@ -54,6 +60,8 @@ OUTPUT_SCHEMA = {
 		"bill_date": {"type": ["string", "null"], "description": "YYYY-MM-DD"},
 		"po_no": {"type": ["string", "null"]},
 		"total_amount": {"type": ["number", "null"]},
+		"instructions_applied": {"type": ["string", "null"], "description": "What was changed because of the store's instructions"},
+		"question": {"type": ["string", "null"], "description": "One question for the store when an instruction or correction is unclear, else empty"},
 		"items": {
 			"type": "array",
 			"items": {
@@ -101,6 +109,7 @@ def functions():
 
 
 OLD_PROMPTS = (
+	'You read photos of supplier tax invoices and delivery challans received at the stores of an Indian valve manufacturer. Our company is the buyer. Extract exactly what is printed. Never guess.\n\nPages:\n- You may get several pages of one document: tax invoice, delivery memo or challan, annexure, packing list, e-way bill. Read them together.\n- If the invoice has a summary line (for example "Castings as per delivery memo, items 1 to 4") and another page lists those goods line by line, return the detailed lines only, not the summary line.\n- Never return the same goods twice. E-way bill pages repeat the invoice; ignore their goods lines.\n\nHeader:\n- supplier_name: the seller who issued the invoice. Not the buyer, consignee or transporter.\n- supplier_gstin: the seller\'s 15 character GSTIN, not the buyer\'s.\n- bill_no: the tax invoice number (not the delivery memo or e-way bill number), copied character by character with its "/" and "-" separators. bill_date: its date as YYYY-MM-DD.\n- po_no: the buyer\'s purchase order number if printed (labels like PO No, Order No, Your Order Ref, Buyer\'s Order No). Return only the number. If lines show different PO numbers, return the first. Empty if not printed.\n- total_amount: the grand total as a number.\n\nItems:\n- One entry per goods line, in printed order. line_no is the serial number on the page the line comes from.\n- Skip tax, freight, packing, round off, discount and total lines.\n- description: the full line text, keeping sizes (with the inch mark), class, grades, material and drawing numbers. Leave out heat numbers.\n- supplier_item_code: an item or part code printed separately from the description, else empty.\n- po_no: the purchase order number for this line when the line or its table shows one (a PO NO column). If a printed PO number is struck out and a corrected number is written by hand next to it or in the margin, return the corrected number. Empty if none.\n- When a line shows both a piece count (PCS, Nos) and a weight (Kg): qty is the weight, uom is "Kg" and pieces is the piece count. Otherwise qty and uom as printed and pieces empty.\n- rate and amount as plain numbers. If a value is unreadable, leave it empty or 0. Do not invent values.\n\nSet is_invoice to false if the image is not an invoice, bill or delivery challan.\nReturn only the JSON object.',
 	"You read photos of supplier tax invoices and delivery challans received at the stores of an Indian valve manufacturer. Our company is the buyer. Extract exactly what is printed. Never guess.\n\nHeader:\n- supplier_name: the seller who issued the invoice. Not the buyer, consignee or transporter.\n- supplier_gstin: the seller's 15 character GSTIN, not the buyer's.\n- bill_no: the invoice or challan number. bill_date: its date as YYYY-MM-DD.\n- po_no: the buyer's purchase order number if printed (labels like PO No, Order No, Your Order Ref, Buyer's Order No). Return only the number. Empty if not printed.\n- total_amount: the grand total as a number.\n\nItems:\n- One entry per goods line, in printed order. line_no is the serial number on the invoice.\n- Skip tax, freight, packing, round off, discount and total lines.\n- description: the full line text, keeping sizes, grades, material, drawing and heat numbers.\n- supplier_item_code: an item or part code printed separately from the description, else empty.\n- qty, rate and amount as plain numbers. uom as printed (Nos, Kg, Mtr, Set).\n- If a value is unreadable, leave it empty or 0. Do not invent values.\n\nSet is_invoice to false if the image is not an invoice, bill or delivery challan.\nReturn only the JSON object.",
 )
 
@@ -190,7 +199,7 @@ def update_agent():
 		frappe.log_error(
 			"Invoice Bot: AI Agent prompt not updated",
 			f"The system prompt of '{AGENT_NAME}' was edited, so it was left as is. Compare it with "
-			"docvision/invoice_bot/setup.py SYSTEM_PROMPT and add the rules for pages, per-line PO numbers and pieces.",
+			"docvision/invoice_bot/setup.py SYSTEM_PROMPT and add the rules for pages, per-line PO numbers, pieces and store instructions.",
 		)
 	agent.flags.ignore_permissions = True
 	agent.save()

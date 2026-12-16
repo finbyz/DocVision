@@ -37,12 +37,73 @@ def receipt_buttons(receipt):
 	return [[open_button]]
 
 
+QUESTION_PREFIX = "iq"  # callback data: iq:<go|cancel>:<invoice bot request>
+
+
+def question_buttons(request_name):
+	return [
+		[
+			{"text": "✅ Go ahead as printed", "callback_data": f"{QUESTION_PREFIX}:go:{request_name}"},
+			{"text": "❌ Cancel", "callback_data": f"{QUESTION_PREFIX}:cancel:{request_name}"},
+		]
+	]
+
+
+def handle_question_callback(callback, action, request_name, chat_id, message_id):
+	"""Buttons under the bot's question: carry on with what was read, or drop the invoice."""
+	callback_id = callback.get("id")
+	sender = str((callback.get("from") or {}).get("id"))
+	request = frappe.db.get_value(
+		"Invoice Bot Request", request_name, ["name", "status", "chat_id", "invoice_bot_user"], as_dict=True
+	)
+	# Only the person who sent the invoice, in that chat, can answer for it.
+	if not request or request.chat_id != str(chat_id) or request.invoice_bot_user != sender:
+		telegram.answer_callback(callback_id, "This question is not yours to answer.", alert=True)
+		return
+	if not frappe.db.get_value("Invoice Bot User", sender, "allow_access"):
+		telegram.answer_callback(callback_id, "You do not have access to this bot.", alert=True)
+		return
+	if request.status != "Waiting for Answer":
+		telegram.answer_callback(callback_id, f"Already handled ({request.status}).")
+		telegram.edit_buttons(chat_id, message_id, [])
+		return
+
+	telegram.edit_buttons(chat_id, message_id, [])
+	if action == "cancel":
+		frappe.db.set_value(
+			"Invoice Bot Request", request.name, {"status": "Failed", "error_message": "Cancelled by the store."}
+		)
+		telegram.answer_callback(callback_id, "Cancelled.")
+		telegram.send_message(chat_id, f"❌ Cancelled. Nothing was created (ref {esc(request.name)}).")
+		return
+
+	frappe.db.set_value(
+		"Invoice Bot Request", request.name, {"status": "Queued", "user_answer": "(Go ahead as printed)"}
+	)
+	file_id = frappe.db.get_value("Invoice Bot Request", request.name, "telegram_file_id")
+	frappe.enqueue(
+		"docvision.invoice_bot.processor.process_request",
+		queue="long",
+		timeout=900,
+		job_id=f"invoice-bot::{request.name}::go",
+		deduplicate=True,
+		enqueue_after_commit=True,
+		request_name=request.name,
+		file_id=file_id,
+		as_printed=True,
+	)
+	telegram.answer_callback(callback_id, "Reading the invoice as printed…")
+
+
 def handle_callback(callback):
 	"""Handle one button tap. Called from the webhook."""
 	callback_id = callback.get("id")
 	message = callback.get("message") or {}
 	chat_id = (message.get("chat") or {}).get("id")
 	parts = (callback.get("data") or "").split(":")
+	if len(parts) == 3 and parts[0] == QUESTION_PREFIX and chat_id:
+		handle_question_callback(callback, parts[1], parts[2], chat_id, message.get("message_id"))
+		return
 	if len(parts) < 3 or parts[0] != PREFIX or not chat_id:
 		telegram.answer_callback(callback_id)
 		return

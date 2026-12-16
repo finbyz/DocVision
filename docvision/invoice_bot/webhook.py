@@ -15,6 +15,7 @@ from docvision.invoice_bot.telegram import esc
 
 SUPPORTED_DOCUMENT_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 ACTIVE_STATUSES = ("Queued", "Processing")
+ANSWER_WITHIN_HOURS = 24  # a question left longer than this is not answered by the next text
 STALE_AFTER_MINUTES = 20  # longer than the 15 minute processing job timeout
 
 HELP_TEXT = (
@@ -22,6 +23,8 @@ HELP_TEXT = (
 	"against the supplier's Purchase Order and reply with its number.\n\n"
 	"• One page, one invoice at a time. Wait for my reply before sending the next one.\n"
 	"• For best reading, send the photo <b>as a file</b> (📎 → File) so Telegram does not compress it.\n"
+	"• To give instructions (skip a row, change a qty, use another PO), type them in the <b>caption</b> "
+	"when you attach the invoice.\n"
 	"• Keep the whole invoice in frame, flat and in good light.\n\n"
 	"/status shows your last invoice."
 )
@@ -94,6 +97,8 @@ def handle_message(update_id, message):
 	if not attachment:
 		if message.get("document"):
 			send(chat_id, "❌ Only JPG, PNG, WEBP images or PDF files are supported.")
+		elif text and answer_question(chat_id, bot_user, text, message):
+			pass
 		else:
 			send(chat_id, HELP_TEXT)
 		return
@@ -113,10 +118,22 @@ def handle_message(update_id, message):
 		)
 		return
 
+	# A new invoice while a question is open: the old one is dropped.
+	for waiting in frappe.get_all(
+		"Invoice Bot Request", filters={"chat_id": str(chat_id), "status": "Waiting for Answer"}, pluck="name"
+	):
+		frappe.db.set_value(
+			"Invoice Bot Request",
+			waiting,
+			{"status": "Failed", "error_message": "Question not answered; a new invoice was sent."},
+		)
+
 	request = frappe.get_doc(
 		{
 			"doctype": "Invoice Bot Request",
 			"status": "Queued",
+			"caption": (message.get("caption") or "").strip() or None,
+			"telegram_file_id": attachment["file_id"],
 			"invoice_bot_user": bot_user.name,
 			"sender_name": bot_user.full_name,
 			"received_on": now_datetime(),
@@ -148,6 +165,44 @@ def handle_message(update_id, message):
 		f"📥 Received. Reading the invoice now (ref {esc(request.name)})…",
 		reply_to=message.get("message_id"),
 	)
+
+
+def answer_question(chat_id, bot_user, text, message):
+	"""Text sent while the bot waits for an answer: read the invoice again with it."""
+	frappe.db.get_value("Invoice Bot User", bot_user.name, "name", for_update=True)
+	name = frappe.db.get_value(
+		"Invoice Bot Request",
+		{
+			"chat_id": str(chat_id),
+			"invoice_bot_user": bot_user.name,
+			"status": "Waiting for Answer",
+			"modified": [">", add_to_date(now_datetime(), hours=-ANSWER_WITHIN_HOURS)],
+		},
+		"name",
+		order_by="modified desc",
+	)
+	if not name:
+		return False
+	request = frappe.get_doc("Invoice Bot Request", name)
+	if not request.telegram_file_id:
+		return False
+	request.db_set({"status": "Queued", "user_answer": text[:1000]})
+	frappe.enqueue(
+		"docvision.invoice_bot.processor.process_request",
+		queue="long",
+		timeout=900,
+		job_id=f"invoice-bot::{request.name}::answer",
+		deduplicate=True,
+		enqueue_after_commit=True,
+		request_name=request.name,
+		file_id=request.telegram_file_id,
+	)
+	telegram.send_message(
+		chat_id,
+		f"👍 Got it. Reading invoice {esc(request.bill_no or request.name)} again with your answer…",
+		reply_to=message.get("message_id"),
+	)
+	return True
 
 
 def get_or_create_bot_user(sender):

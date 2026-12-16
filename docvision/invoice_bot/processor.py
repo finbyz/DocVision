@@ -25,7 +25,14 @@ class StopProcessing(Exception):
 	"""Ends processing with a reason the user is told."""
 
 
-def process_request(request_name, file_id):
+class AskStore(Exception):
+	"""The AI needs an answer from the store before the receipt can be made."""
+
+
+def process_request(request_name, file_id=None, as_printed=False):
+	"""Process one invoice. Runs again after the store answers the bot's question
+	(read again with the answer) or taps "Go ahead as read" (as_printed: read again
+	without the unclear instructions; the first reading may have half applied them)."""
 	request = frappe.get_doc("Invoice Bot Request", request_name)
 	if request.status != "Queued":
 		return
@@ -36,8 +43,13 @@ def process_request(request_name, file_id):
 	frappe.set_user(settings.run_as_user or "Administrator")
 
 	state = {"pr": None, "existing": None, "pages": 1, "usage": UsageTracker()}
+	# A second round adds its AI usage to the first one's.
+	state["previous_usage"] = {f: request.get(f) or 0 for f in ("input_tokens", "output_tokens", "ai_cost")}
 	try:
-		run(request, settings, file_id, state)
+		run(request, settings, file_id, state, as_printed)
+	except AskStore as e:
+		request.status = "Waiting for Answer"
+		request.bot_question = str(e)
 	except (StopProcessing, ExtractionError) as e:
 		frappe.db.rollback()
 		request.status = "Failed"
@@ -51,7 +63,7 @@ def process_request(request_name, file_id):
 
 	request.processing_seconds = round(time.monotonic() - started, 1)
 	try:
-		set_usage(request, state["usage"])
+		set_usage(request, state["usage"], state.get("previous_usage"))
 		request.reply_message = build_reply(request, settings, state)
 	except Exception:
 		safe_log_error(f"Invoice Bot: could not build reply ({request_name})")
@@ -78,7 +90,11 @@ def process_request(request_name, file_id):
 		)
 	buttons = None
 	receipt = request.purchase_receipt or state.get("existing")
-	if receipt:
+	if request.status == "Waiting for Answer":
+		from docvision.invoice_bot.actions import question_buttons
+
+		buttons = question_buttons(request.name)
+	elif receipt:
 		from docvision.invoice_bot.actions import receipt_buttons
 
 		buttons = receipt_buttons(receipt)
@@ -88,16 +104,17 @@ def process_request(request_name, file_id):
 USAGE_FIELDS = ("ai_model", "input_tokens", "output_tokens", "total_tokens", "ai_cost", "cost_source")
 
 
-def set_usage(request, tracker):
+def set_usage(request, tracker, previous=None):
 	"""Record what the AI call used and cost, even when processing failed later."""
 	if not (tracker.input_tokens or tracker.output_tokens):
 		return
 	cost, source = tracker.cost()
+	previous = previous or {}
 	request.ai_model = request.ai_model or tracker.model  # keep the configured model name
-	request.input_tokens = tracker.input_tokens
-	request.output_tokens = tracker.output_tokens
-	request.total_tokens = tracker.input_tokens + tracker.output_tokens
-	request.ai_cost = cost or 0
+	request.input_tokens = tracker.input_tokens + cint(previous.get("input_tokens"))
+	request.output_tokens = tracker.output_tokens + cint(previous.get("output_tokens"))
+	request.total_tokens = request.input_tokens + request.output_tokens
+	request.ai_cost = (cost or 0) + flt(previous.get("ai_cost"))
 	request.cost_source = source
 
 
@@ -129,22 +146,36 @@ def safe_log_error(title):
 		frappe.logger("invoice_bot").exception(title)
 
 
-def run(request, settings, file_id, state):
+def run(request, settings, file_id, state, as_printed=False):
+	first_round = not request.invoice_file
 	content = telegram.download_file(file_id)
 	images = []
 	try:
 		images, state["pages"] = to_jpeg_pages(content, request.file_type, pages_supported(settings.ai_agent))
 		state["pages_read"] = len(images)
 	finally:
-		save_invoice_file(request, content, images[0] if images else None)
-		frappe.db.commit()  # keep the file even if a later step fails
+		if first_round:
+			save_invoice_file(request, content, images[0] if images else None)
+			frappe.db.commit()  # keep the file even if a later step fails
 
+	answered = bool(request.user_answer) and not as_printed
 	data, model = read_invoice(
-		settings.ai_agent, images, tracker=state["usage"], reference=(request.doctype, request.name)
+		settings.ai_agent,
+		images,
+		caption="" if as_printed else (request.caption or ""),
+		tracker=state["usage"],
+		reference=(request.doctype, request.name),
+		question=request.bot_question if answered else "",
+		answer=request.user_answer if answered else "",
 	)
 	request.ai_agent = settings.ai_agent
 	request.ai_model = model
 	request.ai_response = json.dumps(data, indent=1, default=str)
+	question = (data.get("question") or "").strip()
+	# When the AI asks, the instruction was unclear: nothing from it counts as applied.
+	request.instructions_applied = None if question else ((data.get("instructions_applied") or "").strip() or None)
+	if as_printed and request.caption:
+		state["not_applied"] = True
 
 	request.supplier_name_read = data.get("supplier_name")
 	request.supplier_gstin_read = data.get("supplier_gstin")
@@ -173,6 +204,11 @@ def run(request, settings, file_id, state):
 		raise StopProcessing("This does not look like a supplier invoice.")
 	if not lines:
 		raise StopProcessing("No item lines could be read. Please send a clearer photo.")
+
+	if question and not as_printed and not request.user_answer:
+		raise AskStore(question[:500])
+	# Asked once already (or told to go ahead): carry on, and show what is still unsure.
+	state["unsure"] = question if question and answered else None
 
 	supplier, how = matching.match_supplier(request.supplier_name_read, request.supplier_gstin_read)
 	purchase_order = matching.find_purchase_order(request.po_no_read, supplier)
@@ -436,6 +472,15 @@ def error_summary():
 
 def build_reply(request, settings, state):
 	parts = []
+	if request.status == "Waiting for Answer":
+		about = f" about invoice <b>{esc(request.bill_no)}</b>" if request.bill_no else ""
+		if request.supplier or request.supplier_name_read:
+			about += f" from {esc(request.supplier or request.supplier_name_read)}"
+		return (
+			f"❓ A question{about}:\n\n<b>{esc(request.bot_question)}</b>\n\n"
+			"Type your answer here, or tap a button.\n"
+			f"Ref: {esc(request.name)}"
+		)
 	if request.status == "Duplicate":
 		parts.append(
 			f"♻️ Invoice <b>{esc(request.bill_no)}</b> from {esc(request.supplier)} is already in "
@@ -502,6 +547,13 @@ def build_reply(request, settings, state):
 			)
 		if totals:
 			parts.append("💰 " + "\n".join(totals))
+
+	if request.instructions_applied:
+		parts.append(f"📝 Your instructions:\n{esc(request.instructions_applied)}")
+	if state.get("not_applied"):
+		parts.append("📝 Your instruction was not clear, so the invoice was taken as printed. Change the receipt if needed.")
+	if state.get("unsure"):
+		parts.append(f"❓ Still not sure: {esc(state['unsure'])} Please check the receipt.")
 
 	read = state.get("pages_read") or 1
 	if state["pages"] > read:

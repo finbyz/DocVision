@@ -323,6 +323,28 @@ class TestExtraction(UnitTestCase):
 			["prompt", "base64:{image_b64}", "base64:{page_2_b64}", "base64:{page_3_b64}"],
 		)
 
+	def test_store_instructions_and_answer_reach_the_ai(self):
+		from docvision.invoice_bot import extraction
+
+		seen = {}
+
+		class Service:
+			def __init__(self, agent_doc):
+				self.agent_doc = frappe._dict(llm="test-llm")
+
+			def invoke(self, query, **kwargs):
+				seen["query"] = query
+				return {"is_invoice": True, "items": [{"description": "x", "qty": 1}]}
+
+		with (
+			patch("finbyzai.ai.agent.agent_service.AgentService", Service),
+			patch.object(frappe, "get_doc", return_value=frappe._dict(messages=[])),
+		):
+			extraction.read_invoice("Agent", "img", caption="Skip row 3", question="Which row?", answer="Row 3")
+		self.assertIn("Skip row 3", seen["query"])
+		self.assertIn("You asked the store: Which row?", seen["query"])
+		self.assertIn("The store answered: Row 3", seen["query"])
+
 	def test_bad_files_give_a_plain_message(self):
 		with self.assertRaises(ExtractionError):
 			to_jpeg_base64(b"not a pdf", "application/pdf")
@@ -638,6 +660,51 @@ class TestWebhook(IntegrationTestCase):
 		self.post(update)
 		self.assertFalse(self.queued or self.sent)
 
+	def waiting_request(self):
+		self.allow()
+		self.post(self.message(2, document={"file_id": "p", "mime_type": "application/pdf", "file_name": "inv.pdf"}, caption="skip that row"))
+		name = self.queued[0]["request_name"]
+		frappe.db.set_value("Invoice Bot Request", name, {"status": "Waiting for Answer", "bot_question": "Which row?"})
+		return name
+
+	def test_caption_is_kept_as_instructions(self):
+		name = self.waiting_request()
+		request = frappe.get_doc("Invoice Bot Request", name)
+		self.assertEqual((request.caption, request.telegram_file_id), ("skip that row", "p"))
+
+	def test_typed_answer_reads_the_invoice_again(self):
+		name = self.waiting_request()
+		self.post(self.message(3, text="row 3"))
+		self.assertEqual(len(self.queued), 1)
+		self.assertEqual((self.queued[0]["request_name"], self.queued[0]["file_id"]), (name, "p"))
+		self.assertEqual(frappe.db.get_value("Invoice Bot Request", name, ["status", "user_answer"]), ("Queued", "row 3"))
+
+	def test_text_with_no_open_question_gets_help(self):
+		self.allow()
+		self.post(self.message(2, text="hello"))
+		self.assertFalse(self.queued)
+		self.assertIn("caption", self.sent[0])
+
+	def test_new_invoice_drops_the_open_question(self):
+		name = self.waiting_request()
+		self.post(self.message(3, document={"file_id": "q", "mime_type": "application/pdf", "file_name": "b.pdf"}))
+		self.assertEqual(frappe.db.get_value("Invoice Bot Request", name, "status"), "Failed")
+		self.assertEqual(len(self.queued), 1)
+
+	def test_question_buttons(self):
+		name = self.waiting_request()
+		with patch("docvision.invoice_bot.telegram.answer_callback") as toast, patch("docvision.invoice_bot.telegram.edit_buttons"):
+			self.post(self.tap(f"iq:go:{name}", 111))  # someone else
+			self.assertIn("not yours", toast.call_args[0][1])
+			self.assertFalse(self.queued)
+
+			self.post(self.tap(f"iq:go:{name}"))
+			self.assertEqual(self.queued[0]["as_printed"], True)
+			self.assertEqual(self.queued[0]["file_id"], "p")
+
+			frappe.db.set_value("Invoice Bot Request", name, "status", "Waiting for Answer")
+			self.post(self.tap(f"iq:cancel:{name}"))
+			self.assertEqual(frappe.db.get_value("Invoice Bot Request", name, "status"), "Failed")
 
 class TestHubReader(IntegrationTestCase):
 	"""The reading runs as the hub AI Function supplier_invoice_reader (TASK41818)."""
