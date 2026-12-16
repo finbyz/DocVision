@@ -2,7 +2,7 @@
 Message handlers for different chat types
 Handles private and group messages
 """
-from docvision.telegram_bot.services.telegram_service import send_telegram_message, get_telegram_image_url
+from docvision.telegram_bot.services.telegram_service import send_telegram_message, get_telegram_image_data_url
 from docvision.telegram_bot.services.ai_service import process_business_card_with_context
 from docvision.telegram_bot.services.contact_service import process_contact_or_lead
 from docvision.telegram_bot.utils.logging import log_exception
@@ -74,9 +74,9 @@ def process_business_card_image(message, chat_id, text_context=""):
         # Send processing message
         send_telegram_message(chat_id, "⏳ Please Wait, we are processing your card...")
         
-        # Get direct image URL from Telegram
+        # Download the photo here, so the bot token never goes to the AI model
         stage = "image_download"
-        image_url = get_telegram_image_url(file_id)
+        image_url = get_telegram_image_data_url(file_id)
         
         if not image_url:
             send_telegram_message(

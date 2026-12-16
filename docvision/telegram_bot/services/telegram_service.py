@@ -2,43 +2,67 @@
 Telegram API service
 Handles all communication with Telegram API
 """
+import base64
+import mimetypes
+
 import frappe
 import requests
 
 from docvision.telegram_bot.utils.logging import log_error, log_exception
 
+TELEGRAM_API = "https://api.telegram.org"
+MAX_IMAGE_BYTES = 10 * 1024 * 1024  # as the desk Scan Card
 
-def get_telegram_image_url(file_id):
-    """Get direct URL for a Telegram image file"""
+
+def get_telegram_image_data_url(file_id):
+    """The Telegram photo as a base64 data URL, or None when it cannot be read.
+
+    The photo is downloaded here so the bot token stays on this server. A
+    https://api.telegram.org/file/bot<token>/... link given to the AI model would
+    send the token to the model provider. Network errors are logged by type only,
+    because their text contains the token-bearing URL.
+    """
+    telegram_setting = frappe.get_single("Telegram Setting")
+    bot_token = (telegram_setting.get_password("telegram_bot_token", raise_exception=False) or "").strip()
+    if not bot_token:
+        return None
+
     try:
-        telegram_setting = frappe.get_single("Telegram Setting")
-        bot_token = telegram_setting.get_password("telegram_bot_token")
-        
-        if not bot_token:
+        file_info = requests.get(
+            f"{TELEGRAM_API}/bot{bot_token}/getFile", params={"file_id": file_id}, timeout=15
+        ).json()
+        if not file_info.get("ok"):
+            log_error("Get Telegram Image Error", "Telegram refused getFile", file_id=file_id)
             return None
-        
-        file_info_response = requests.get(
-            f"https://api.telegram.org/bot{bot_token}/getFile",
-            params={"file_id": file_id},
-            timeout=15
+        file_path = file_info["result"]["file_path"]
+        if (file_info["result"].get("file_size") or 0) > MAX_IMAGE_BYTES:
+            log_error("Get Telegram Image Error", "Photo is larger than 10 MB", file_id=file_id)
+            return None
+        response = requests.get(f"{TELEGRAM_API}/file/bot{bot_token}/{file_path}", timeout=30)
+    except requests.exceptions.RequestException as error:
+        log_error(
+            "Get Telegram Image Error",
+            f"{error.__class__.__name__} (could not reach Telegram)",
+            file_id=file_id,
         )
-        
-        file_info = file_info_response.json()
-        
-        if not file_info.get('ok'):
-            return None
-        
-        file_path = file_info['result']['file_path']
-        image_url = f"https://api.telegram.org/file/bot{bot_token}/{file_path}"
-        
-        return image_url
-        
-    except requests.exceptions.Timeout:
-        log_exception("Get Telegram Image Timeout", file_id=file_id)
         return None
-    except Exception:
-        log_exception("Get Telegram Image Error", file_id=file_id)
+    except (ValueError, KeyError, TypeError):
+        log_error("Get Telegram Image Error", "Telegram sent an unexpected getFile reply", file_id=file_id)
         return None
+
+    if response.status_code != 200 or len(response.content) > MAX_IMAGE_BYTES:
+        log_error(
+            "Get Telegram Image Error",
+            "Photo download failed or the photo is larger than 10 MB",
+            file_id=file_id,
+            http_status=response.status_code,
+        )
+        return None
+    # Telegram stores photos as JPEG; the path normally ends in .jpg
+    mime = mimetypes.guess_type(file_path)[0] or "image/jpeg"
+    if not mime.startswith("image/"):
+        mime = "image/jpeg"
+    return f"data:{mime};base64,{base64.b64encode(response.content).decode()}"
 
 
 def send_telegram_message(chat_id, text):
