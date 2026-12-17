@@ -22,23 +22,30 @@ def find_existing_receipt(supplier, bill_no):
 		if existing:
 			return existing
 
-	# The AI can misread a separator ("GSTI26-27/199" for "GST/26-27/199"). Same supplier
-	# and the same digits in the same order is the same invoice.
-	digits = re.sub(r"\D", "", bill_no)
-	if len(digits) < 3:
+	# The AI can misread a separator ("GSTI26-27/199" for "GST/26-27/199") and stores
+	# may drop leading zeros ("G/602/26-27" for "G/0602/26-27"). Same supplier and the
+	# same numbers in the same order is the same invoice.
+	numbers = bill_numbers(bill_no)
+	if not numbers or sum(len(n) for n in numbers) < 3:
 		return None
+	key = max(numbers, key=len)
 	for field in ("bill_no", "supplier_delivery_note"):
 		if not meta.has_field(field):
 			continue
 		for row in frappe.get_all(
 			"Purchase Receipt",
-			filters={"supplier": supplier, "docstatus": ["<", 2], field: ["like", f"%{digits[-3:]}%"]},
+			filters={"supplier": supplier, "docstatus": ["<", 2], field: ["like", f"%{key}%"]},
 			fields=["name", field],
 			limit=500,
 		):
-			if re.sub(r"\D", "", row.get(field) or "") == digits:
+			if bill_numbers(row.get(field)) == numbers:
 				return row.name
 	return None
+
+
+def bill_numbers(bill_no):
+	"""The digit groups of a bill number without leading zeros: G/0602/26-27 -> 602, 26, 27."""
+	return [n.lstrip("0") or "0" for n in re.findall(r"\d+", bill_no or "")]
 
 
 def create_purchase_receipt(settings, supplier, lines, header):

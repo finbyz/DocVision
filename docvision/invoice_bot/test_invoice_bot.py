@@ -228,6 +228,32 @@ class TestCastingAndMultiPO(UnitTestCase):
 		(allocation,) = lines[0]["allocations"]
 		self.assertEqual((allocation["qty"], allocation["pieces"]), (148, 2))
 
+	def test_misread_piece_count_is_taken_from_the_po_weight(self):
+		po_lines = [po_line("y", "YK", 'GTV 18 150 YK WCB C', 49.5, uom="Kg", stock_uom="Nos", conversion_factor=2 / 49.5)]
+		lines = [{"description": '18"X150# GTV YOKE', "qty": 25, "uom": "Kg", "pieces": 2}]
+		matching.match_lines_to_po(lines, po_lines, threshold=40)
+		(allocation,) = lines[0]["allocations"]
+		self.assertEqual((allocation["qty"], allocation["pieces"]), (25, 1))
+		self.assertEqual(lines[0]["_pieces_read"], 2)
+
+	def test_line_on_a_fully_received_po_takes_the_other_invoice_po(self):
+		from docvision.invoice_bot import processor
+
+		yoke = po_line("y", "YK", "GTV 18 150 YK WCB C", 49.5, "SD2600626", uom="Kg", stock_uom="Nos", conversion_factor=2 / 49.5)
+		lines = [
+			{"line_no": 2, "description": '18"X150# GTV YOKE', "qty": 25, "uom": "Kg", "pieces": 1, "_po_done": "SD2600608"},
+			{"line_no": 4, "description": '18"X150# GTV YOKE', "qty": 24.5, "uom": "Kg", "pieces": 1, "_po": "SD2600626"},
+		]
+		settings = frappe._dict(po_item_match_threshold=70, match_open_purchase_orders=0)
+		with (
+			patch.object(matching, "get_open_po_lines", return_value=[yoke]),
+			patch.object(processor.frappe.db, "get_single_value", return_value="Yes"),
+		):
+			processor.match_items(lines, settings, "Gold Techno Art", "SD2600626")
+		self.assertEqual([(l.get("purchase_order"), l.get("_pieces_used")) for l in lines], [("SD2600626", 1), ("SD2600626", 1)])
+		self.assertIn("already fully received", lines[0]["note"])
+		self.assertNotIn("_over", lines[0])
+
 	def test_drawing_number_matches_even_with_a_dropped_zero(self):
 		self.assertTrue(matching.drawing_matches("23T4500104_C", {"description": "WEDGE Drg No.: 23T450014_C"}))
 		self.assertFalse(matching.drawing_matches("23T4500101_C", {"description": "WEDGE Drg No.: 23T450014_C"}))
@@ -307,6 +333,18 @@ class TestCastingAndMultiPO(UnitTestCase):
 		):
 			self.assertEqual(receipt.find_existing_receipt("Prathana", "GSTI26-27/199"), "PR-1")
 			self.assertIsNone(receipt.find_existing_receipt("Prathana", "GST/26-27/200"))
+
+	def test_leading_zero_is_still_a_duplicate(self):
+		from docvision.invoice_bot import receipt
+
+		rows = [frappe._dict(name="PR-2", supplier_delivery_note="G/602/26-27")]
+		with (
+			patch.object(receipt.frappe.db, "get_value", return_value=None),
+			patch.object(receipt.frappe, "get_all", return_value=rows) as get_all,
+		):
+			self.assertEqual(receipt.find_existing_receipt("Gold Techno Art", "G/0602/26-27"), "PR-2")
+			self.assertEqual(get_all.call_args_list[0].kwargs["filters"]["bill_no"], ["like", "%602%"])
+			self.assertIsNone(receipt.find_existing_receipt("Gold Techno Art", "G/0603/26-27"))
 
 
 class TestExtraction(UnitTestCase):

@@ -99,18 +99,34 @@ def process_request(request_name, file_id=None, as_printed=False):
 
 		buttons = receipt_buttons(receipt)
 	telegram.send_message(request.chat_id, request.reply_message, reply_to=request.message_id, buttons=buttons)
-	if state.get("missing_pos"):
-		telegram.send_message(request.chat_id, missing_po_message(state["missing_pos"]), reply_to=request.message_id)
+	if state.get("missing_pos") or state.get("done_pos"):
+		telegram.send_message(
+			request.chat_id,
+			missing_po_message(state.get("missing_pos") or {}, state.get("done_pos")),
+			reply_to=request.message_id,
+		)
 
 
-def missing_po_message(missing):
-	"""Second message: PO numbers on the invoice that are not in ERP, and the lines left out."""
-	rows = [f"• PO <b>{esc(po)}</b> (line {', '.join(nos)})" for po, nos in sorted(missing.items())]
-	return (
-		"⚠️ I could not find these PO numbers open in the system for this supplier, so their lines "
-		"were <b>not added</b> to the receipt:\n" + "\n".join(rows) + "\n\nCheck the PO number on the invoice. "
-		"If it is right, the PO may be closed or not yet approved in ERP."
-	)
+def missing_po_message(missing, done=None):
+	"""Second message: PO numbers on the invoice whose lines were left out, and why."""
+
+	def rows(pos):
+		return "\n".join(f"• PO <b>{esc(po)}</b> (line {', '.join(nos)})" for po, nos in sorted(pos.items()))
+
+	parts = []
+	if missing:
+		parts.append(
+			"⚠️ I could not find these PO numbers open in the system for this supplier, so their lines "
+			"were <b>not added</b> to the receipt:\n" + rows(missing) + "\n\nCheck the PO number on the invoice. "
+			"If it is right, the PO may be closed or not yet approved in ERP."
+		)
+	if done:
+		parts.append(
+			"⚠️ These POs are already fully received in ERP, and no other PO on this invoice has the "
+			"item pending, so their lines were <b>not added</b>:\n" + rows(done) + "\n\nCheck whether this "
+			"material was already received on another receipt."
+		)
+	return "\n\n".join(parts)
 
 
 USAGE_FIELDS = ("ai_model", "input_tokens", "output_tokens", "total_tokens", "ai_cost", "cost_source")
@@ -231,7 +247,7 @@ def run(request, settings, file_id, state, as_printed=False):
 		# The invoice names one of our PO numbers that is not open in ERP: its lines
 		# are not guessed against other POs.
 		for line in lines:
-			if not line.get("_po") and not line.get("_po_missing"):
+			if not line.get("_po") and not line.get("_po_missing") and not line.get("_po_done"):
 				line["_po_missing"] = request.po_no_read.strip()
 	if not purchase_order:
 		purchase_order = next((line["_po"] for line in lines if line.get("_po")), None)
@@ -262,11 +278,14 @@ def run(request, settings, file_id, state, as_printed=False):
 
 		branch = frappe.db.get_value("Invoice Bot User", request.invoice_bot_user, "branch") if request.invoice_bot_user else None
 		match_items(lines, settings, supplier, purchase_order, branch)
-		missing = {}
+		missing, done = {}, {}
 		for line in lines:
 			if line.get("_po_missing") and not line.get("_po"):
 				missing.setdefault(line["_po_missing"], []).append(str(line["line_no"]))
+			elif line.get("_po_done") and not line.get("matched"):
+				done.setdefault(line["_po_done"], []).append(str(line["line_no"]))
 		state["missing_pos"] = missing
+		state["done_pos"] = done
 	finally:
 		set_lines(request, lines)
 
@@ -331,8 +350,21 @@ def resolve_line_pos(lines, supplier):
 			line["_po"] = found[po_no]
 			if not same_po_number(po_no, found[po_no]):
 				line["_po_taken"] = po_no
+		elif done_po_status(po_no, supplier):
+			# The PO exists but is already fully received: suppliers repeat an old PO
+			# number; the item may still be pending on another PO of this invoice.
+			line["_po_done"] = po_no
 		else:
 			line["_po_missing"] = po_no
+
+
+def done_po_status(po_no, supplier):
+	"""Status of a submitted PO of this supplier that is no longer open for receipt."""
+	if not supplier:
+		return None
+	return frappe.db.get_value(
+		"Purchase Order", {"name": po_no.strip().upper(), "supplier": supplier, "docstatus": 1}, "status"
+	)
 
 
 def po_number_in_line(line, supplier):
@@ -400,10 +432,19 @@ def match_items(lines, settings, supplier, purchase_order, branch=None):
 	for po, group in by_po.items():
 		matching.match_lines_to_po(group, matching.get_open_po_lines([po]), WITHIN_PO_THRESHOLD, po, remaining)
 
-	# 2. A line whose printed PO is not in ERP is left out; never guessed elsewhere.
-	rest = [line for line in lines if not line.get("_po") and not line.get("_po_missing")]
+	# 2. A line whose printed PO is already fully received: take the item from the
+	#    other POs on this invoice (as the store does), never from unrelated POs.
+	done = [line for line in lines if line.get("_po_done")]
+	invoice_pos = [po for po in dict.fromkeys([purchase_order, *by_po]) if po]
+	if done and invoice_pos:
+		matching.match_lines_to_po(
+			done, matching.get_open_po_lines(invoice_pos), WITHIN_PO_THRESHOLD, purchase_order, remaining
+		)
 
-	# 3. Lines with no PO of their own: the invoice's PO, then the supplier's open POs.
+	# 3. A line whose printed PO is not in ERP is left out; never guessed elsewhere.
+	rest = [line for line in lines if not line.get("_po") and not line.get("_po_missing") and not line.get("_po_done")]
+
+	# 4. Lines with no PO of their own: the invoice's PO, then the supplier's open POs.
 	if purchase_order and rest:
 		matching.match_lines_to_po(
 			rest, matching.get_open_po_lines([purchase_order]), WITHIN_PO_THRESHOLD, purchase_order, remaining
@@ -420,6 +461,11 @@ def match_items(lines, settings, supplier, purchase_order, branch=None):
 		notes = []
 		if line.get("_po_missing"):
 			notes.append(f"PO {line['_po_missing']} is not found open in ERP for this supplier, so this line was not added.")
+		if line.get("_po_done") and line.get("matched"):
+			notes.append(
+				f"Invoice says PO {line['_po_done']}, which is already fully received; "
+				f"taken from PO {line.get('purchase_order')}. Check it."
+			)
 		if line.get("_po_taken"):
 			notes.append(f"PO read as {line['_po_taken']}, taken as {line['_po']} (closest open PO). Check it.")
 		if line.get("matched"):
@@ -432,7 +478,12 @@ def match_items(lines, settings, supplier, purchase_order, branch=None):
 				notes.append(f"Billed in {line.get('uom')}; weight taken as amount ÷ rate = {flt(line['_weight']):.3f} {po_line.uom}.")
 			elif line.get("_weight_from") == "po":
 				notes.append(f"Billed in {line.get('uom')}; weight taken from the PO ({flt(line['_weight']):.3f} {po_line.uom}). Check it.")
-			if line.get("_pieces_estimated"):
+			if line.get("_pieces_read"):
+				notes.append(
+					f"Pieces read as {flt(line['_pieces_read']):g}, which does not fit the PO weight per piece; "
+					f"taken as {line['_pieces_estimated']}. Check it."
+				)
+			elif line.get("_pieces_estimated"):
 				notes.append(f"Piece count not printed; estimated as {line['_pieces_estimated']} from the PO weight. Check it.")
 			if flt(line.get("match_score")) < po_threshold and line.get("item_code") not in (line.get("_by_drawing") or ()):
 				notes.append(f"Closest item in PO {line.get('purchase_order')} (names differ). Check it.")
@@ -455,6 +506,11 @@ def match_items(lines, settings, supplier, purchase_order, branch=None):
 		line["match_method"] = "Not Matched"
 		if line.get("_po_missing"):
 			pass  # the reason is already in the note
+		elif line.get("_po_done"):
+			notes.append(
+				f"PO {line['_po_done']} is already fully received in ERP and no other PO on this invoice "
+				"has this item pending, so this line was not added."
+			)
 		elif line.get("_ambiguous"):
 			notes.append(f"Could be {line['_ambiguous']}. Not picked automatically.")
 		elif line.get("_used_up"):

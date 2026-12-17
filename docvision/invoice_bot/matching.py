@@ -497,6 +497,19 @@ def allocate(line, candidates, remaining, score):
 		# piece (stock qty must be whole pieces). Flagged so the store checks it.
 		pieces = max(round(qty * flt(candidates[0].conversion_factor)), 1)
 		line["_pieces_estimated"] = pieces
+	elif weight_po and pieces and qty and norm_code(line.get("uom")) in WEIGHT_UOMS:
+		# A misread piece count (2 for one 25 Kg yoke) shows as a weight per piece far
+		# from the PO's. Use the count the weight gives when that one fits the PO.
+		po_weight = 1 / flt(candidates[0].conversion_factor)
+		estimate = max(round(qty / po_weight), 1)
+
+		def off(count):
+			return abs(qty / count - po_weight) / po_weight
+
+		if estimate != pieces and off(pieces) > 0.35 and off(estimate) <= 0.2:
+			line["_pieces_read"] = pieces
+			pieces = estimate
+			line["_pieces_estimated"] = pieces
 	if qty <= 0 and not pieces:
 		# Quantity not read: take what is pending on the first open PO line.
 		open_line = next((p for p in candidates if remaining.get(p.name, 0) > 0.0005), None)
