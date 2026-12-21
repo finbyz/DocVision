@@ -1,9 +1,9 @@
 app_name = "docvision"
 app_title = "Docvision"
 app_publisher = "Finbyz"
-app_description = "DocVision"
+app_description = "Scan business cards into Contact, Lead, Customer and Supplier records"
 app_email = "info@finbyz.tech"
-app_license = "mit"
+app_license = "gpl-3.0"
 # required_apps = []
 
 # Includes in <head>
