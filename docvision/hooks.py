@@ -244,3 +244,13 @@ scheduler_events = {
 # 	"Logging DocType Name": 30  # days to retain logs
 # }
 
+
+# Apps screen tile (added Dec 2026, FinByz logo set)
+add_to_apps_screen = [
+	{
+		"name": "docvision",
+		"logo": "/assets/docvision/images/docvision-logo.svg",
+		"title": "DocVision",
+		"route": "/app",
+	}
+]
