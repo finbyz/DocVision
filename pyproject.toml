@@ -3,7 +3,7 @@ name = "docvision"
 authors = [
     { name = "Finbyz", email = "info@finbyz.tech"}
 ]
-description = "DocVision"
+description = "Scan business cards into ERPNext Contact, Lead, Customer and Supplier records"
 requires-python = ">=3.10"
 readme = "README.md"
 dynamic = ["version"]
