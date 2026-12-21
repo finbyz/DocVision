@@ -526,10 +526,45 @@ class TestCodeReviewFixes(UnitTestCase):
 		pr = frappe._dict(grand_total=1000, flags=frappe._dict(dropped_charges=None))
 		clean = [{"matched": 1, "note": None}, {"matched": 1, "note": "Matched by drawing number."}]
 		self.assertEqual(processor.review_reasons(request, clean, pr, {}), [])
-		unsure = [{"matched": 1, "note": "Closest item in PO X (names differ). Check it."}]
+		unsure = [{"matched": 1, "note": "Closest item in PO X (names differ). Check it.", "_review": True}]
 		self.assertEqual(processor.review_reasons(request, unsure, pr, {}), ["some lines need checking"])
 		pr.grand_total = 900
 		self.assertIn("the receipt total differs from the invoice", processor.review_reasons(request, clean, pr, {}))
+
+	def test_every_warning_note_holds_auto_submit(self):
+		"""UOM mismatch, another PO than printed and qty over the PO must keep the receipt a draft."""
+		from docvision.invoice_bot import processor
+
+		def matched(**extra):
+			po = po_line("p", "BODY-3", "BODY 3 150 WCB", 10, "SD2600002")
+			line = {
+				"line_no": 1, "description": "BODY", "qty": 5, "uom": "Nos", "matched": 1, "match_score": 100,
+				"item_code": "BODY-3", "purchase_order": "SD2600002", "_po_line": po,
+				"allocations": [{"po_line": po, "qty": 5, "pieces": 0}],
+			}
+			line.update(extra)
+			return line
+
+		cases = {
+			"uom": matched(uom="Kg"),
+			"other po": matched(_po="SD2600001"),
+			"over": matched(_over=True),
+			"clean": matched(),
+			"info only": matched(_weight_from="amount", _weight=5),
+		}
+		settings = frappe._dict(po_item_match_threshold=70, match_open_purchase_orders=0)
+		with (
+			patch.object(matching, "get_open_po_lines", return_value=[]),
+			patch.object(processor.frappe.db, "get_single_value", return_value="Yes"),
+		):
+			processor.match_items(list(cases.values()), settings, "Supplier", None)
+		self.assertEqual({k for k, line in cases.items() if line.get("_review")}, {"uom", "other po", "over"})
+
+		request = frappe._dict(items_matched=1, items_read=1, instructions_applied=None, invoice_total=0)
+		pr = frappe._dict(grand_total=0, flags=frappe._dict(dropped_charges=None))
+		for key in ("uom", "other po", "over"):
+			self.assertEqual(processor.review_reasons(request, [cases[key]], pr, {}), ["some lines need checking"], key)
+		self.assertEqual(processor.review_reasons(request, [cases["clean"], cases["info only"]], pr, {}), [])
 
 
 class TestUsageCost(UnitTestCase):

@@ -309,7 +309,7 @@ def review_reasons(request, lines, pr, state):
 	reasons = []
 	if request.items_matched != request.items_read:
 		reasons.append("some lines were not matched")
-	if any("Check it" in (line.get("note") or "") for line in lines if line.get("matched")):
+	if any(line.get("_review") for line in lines if line.get("matched")):
 		reasons.append("some lines need checking")
 	if request.instructions_applied or state.get("unsure") or state.get("not_applied"):
 		reasons.append("your instructions changed the invoice")
@@ -483,40 +483,46 @@ def match_items(lines, settings, supplier, purchase_order, branch=None):
 
 	for line in lines:
 		notes = []
+
+		def check(text, line=line, notes=notes):
+			"""A note the store must look at: also keeps an auto-submitted receipt as a draft."""
+			notes.append(text)
+			line["_review"] = True
+
 		if line.get("_po_missing"):
 			notes.append(f"PO {line['_po_missing']} is not found open in ERP for this supplier, so this line was not added.")
 		if line.get("_po_done") and line.get("matched"):
-			notes.append(
+			check(
 				f"Invoice says PO {line['_po_done']}, which is already fully received; "
 				f"taken from PO {line.get('purchase_order')}. Check it."
 			)
 		if line.get("_po_taken"):
-			notes.append(f"PO read as {line['_po_taken']}, taken as {line['_po']} (closest open PO). Check it.")
+			check(f"PO read as {line['_po_taken']}, taken as {line['_po']} (closest open PO). Check it.")
 		if line.get("matched"):
 			allocations = line.get("allocations") or []
 			po_line = line.get("_po_line")
 			by_pieces = any(a.get("pieces") for a in allocations)
 			if po_line and not by_pieces and line.get("uom") and not same_uom(line["uom"], po_line.uom):
-				notes.append(f"Invoice UOM {line['uom']}, PO UOM {po_line.uom}. Check the qty.")
+				check(f"Invoice UOM {line['uom']}, PO UOM {po_line.uom}. Check the qty.")
 			if line.get("_weight_from") == "amount":
 				notes.append(f"Billed in {line.get('uom')}; weight taken as amount ÷ rate = {flt(line['_weight']):.3f} {po_line.uom}.")
 			elif line.get("_weight_from") == "po":
-				notes.append(f"Billed in {line.get('uom')}; weight taken from the PO ({flt(line['_weight']):.3f} {po_line.uom}). Check it.")
+				check(f"Billed in {line.get('uom')}; weight taken from the PO ({flt(line['_weight']):.3f} {po_line.uom}). Check it.")
 			if line.get("_pieces_read"):
-				notes.append(
+				check(
 					f"Pieces read as {flt(line['_pieces_read']):g}, which does not fit the PO weight per piece; "
 					f"taken as {line['_pieces_estimated']}. Check it."
 				)
 			elif line.get("_pieces_estimated"):
-				notes.append(f"Piece count not printed; estimated as {line['_pieces_estimated']} from the PO weight. Check it.")
+				check(f"Piece count not printed; estimated as {line['_pieces_estimated']} from the PO weight. Check it.")
 			if flt(line.get("match_score")) < po_threshold and line.get("item_code") not in (line.get("_by_drawing") or ()):
-				notes.append(f"Closest item in PO {line.get('purchase_order')} (names differ). Check it.")
+				check(f"Closest item in PO {line.get('purchase_order')} (names differ). Check it.")
 			if line.get("item_code") in (line.get("_by_drawing_loose") or ()):
-				notes.append("Matched by drawing number (printed slightly differently). Check it.")
+				check("Matched by drawing number (printed slightly differently). Check it.")
 			elif line.get("item_code") in (line.get("_by_drawing") or ()):
 				notes.append("Matched by drawing number.")
 			if line.get("_po") and line.get("purchase_order") != line["_po"]:
-				notes.append(f"Invoice says PO {line['_po']}, matched to {line['purchase_order']}.")
+				check(f"Invoice says PO {line['_po']}, matched to {line['purchase_order']}. Check it.")
 			if len(allocations) > 1:
 				pos = sorted({a["po_line"].purchase_order for a in allocations})
 				text = f"Split over {len(allocations)} PO lines ({', '.join(pos)})"
@@ -524,9 +530,9 @@ def match_items(lines, settings, supplier, purchase_order, branch=None):
 					text += f", {flt(line['_qty_used']) / flt(line['_pieces_used']):.3f} {po_line.uom} per piece"
 				notes.append(text + ".")
 			if line.get("_over"):
-				notes.append("Invoice qty is more than the pending PO qty.")
+				check("Invoice qty is more than the pending PO qty. Check it.")
 			if line.get("_qty_from_po"):
-				notes.append("Qty not read; the pending PO qty was used. Check it.")
+				check("Qty not read; the pending PO qty was used. Check it.")
 			line["note"] = " ".join(notes) or None
 			continue
 		line["match_method"] = "Not Matched"
