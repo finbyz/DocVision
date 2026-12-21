@@ -925,7 +925,8 @@ class TestHubReader(IntegrationTestCase):
 			data, model = extraction.read_invoice(setup.AGENT_NAME, "AAAA", caption="urgent", tracker=tracker)
 		name, inputs = run.call_args.args
 		self.assertEqual(name, setup.FUNCTION_NAME)
-		self.assertEqual(inputs["image_url"], "data:image/jpeg;base64,AAAA")
+		self.assertEqual(inputs["image_urls"], ["data:image/jpeg;base64,AAAA"])
+		self.assertNotIn("pages", inputs["query"])
 		self.assertIn("urgent", inputs["query"])
 		self.assertEqual([item["description"] for item in data["items"]], ["Ball valve 2in"])
 		self.assertEqual(model, "openrouter/openai/gpt-4.1")
@@ -940,3 +941,56 @@ class TestHubReader(IntegrationTestCase):
 			with self.assertRaises(ExtractionError):
 				extraction.read_invoice(setup.AGENT_NAME, "A" * 100)
 		run.assert_not_called()
+
+	def _pdf(self, pages):
+		page = Image.new("RGB", (800, 1000), "white")
+		buffer = io.BytesIO()
+		page.save(buffer, format="PDF", save_all=True, append_images=[page] * (pages - 1))
+		return buffer.getvalue()
+
+	def test_three_page_pdf_sends_three_images_through_the_function(self):
+		from docvision.invoice_bot import extraction, setup
+
+		agent = self.linked_agent()
+		self.assertEqual(extraction.pages_supported(agent), extraction.MAX_PAGES)
+		images, total = to_jpeg_pages(self._pdf(3), "application/pdf", extraction.pages_supported(agent))
+		self.assertEqual((len(images), total), (3, 3))
+		output = {"is_invoice": True, "items": [{"description": "Body casting", "qty": 2}]}
+		with patch("finbyzai.hub.functions.run_function", return_value={"output": output, "ai_call": None}) as run:
+			data, _model = extraction.read_invoice(agent, images)
+		run.assert_called_once()
+		name, inputs = run.call_args.args
+		self.assertEqual(name, setup.FUNCTION_NAME)
+		self.assertNotIn("image_url", inputs)
+		self.assertEqual(inputs["image_urls"], [f"data:image/jpeg;base64,{image}" for image in images])
+		self.assertIn("It has 3 pages", inputs["query"])
+		self.assertEqual(data["items"][0]["description"], "Body casting")
+
+	def test_pages_over_the_total_size_are_refused_before_the_call(self):
+		from docvision.invoice_bot import extraction
+
+		agent = self.linked_agent()
+		with patch("finbyzai.hub.functions.run_function") as run, patch("finbyzai.hub.functions.MAX_TOTAL_IMAGE_URL_LENGTH", 100):
+			with self.assertRaises(ExtractionError):
+				extraction.read_invoice(agent, ["A" * 40, "A" * 40])
+		run.assert_not_called()
+
+	def test_older_hub_reads_one_page_with_image_url(self):
+		from finbyzai.hub import functions
+
+		from docvision.invoice_bot import extraction
+
+		agent = self.linked_agent()
+		limit = functions.MAX_IMAGE_URLS
+		del functions.MAX_IMAGE_URLS  # a hub from before image_urls
+		self.addCleanup(setattr, functions, "MAX_IMAGE_URLS", limit)
+		self.assertEqual(extraction.pages_supported(agent), 1)
+		output = {"is_invoice": True, "items": []}
+		with patch("finbyzai.hub.functions.run_function", return_value={"output": output, "ai_call": None}) as run:
+			extraction.read_invoice(agent, ["AAAA"])
+			_name, inputs = run.call_args.args
+			self.assertEqual(inputs["image_url"], "data:image/jpeg;base64,AAAA")
+			self.assertNotIn("image_urls", inputs)
+			with self.assertRaises(frappe.ValidationError):
+				extraction.read_invoice(agent, ["AAAA", "BBBB"])
+		self.assertEqual(run.call_count, 1)

@@ -1,4 +1,4 @@
-"""Turn the invoice file into one JPEG and read it with the configured AI Agent or its hub AI Function."""
+"""Turn the invoice file into JPEG pages and read them with the configured AI Agent or its hub AI Function."""
 
 import base64
 import json
@@ -193,10 +193,10 @@ def price_from_litellm(model, input_tokens, output_tokens):
 def read_invoice(agent_name, images, caption="", tracker=None, reference=None, question="", answer=""):
 	"""Call the AI Agent and return (invoice as a plain dict, model name).
 
-	`images` is one base64 JPEG or a list of them (one per page). An agent linked to a
-	hub AI Function runs that function, which takes one image: send it
-	images[:pages_supported(agent)]. `reference` is the (doctype, name) the AI Calls are
-	logged against. An agent on the old path gets every page: pages after the first
+	`images` is one base64 JPEG or a list of them (one per page); send at most
+	pages_supported(agent). An agent linked to a hub AI Function runs that function with
+	every page as its `image_urls` input. `reference` is the (doctype, name) the AI Calls
+	are logged against. An agent on the old path gets every page: pages after the first
 	are added to its prompt in memory, after its first image, so an admin's own prompt
 	and model are kept.
 	"""
@@ -221,9 +221,10 @@ def read_invoice(agent_name, images, caption="", tracker=None, reference=None, q
 		)
 	function = frappe.db.get_value("AI Agent", agent_name, "ai_function")
 	if function:
-		if len(images) > 1:
-			frappe.throw(_("The AI Function reads one page at a time."))
-		data, model = _read_with_function(function, query, images[0], tracker, reference)
+		if len(images) > _function_page_limit():
+			# an older hub sends one image only; the other pages would be dropped unread
+			frappe.throw(_("The installed FinByz AI reads one page at a time. Please update it."))
+		data, model = _read_with_function(function, query, images, tracker, reference)
 		return _clean_items(data), model
 
 	agent_doc = frappe.get_doc("AI Agent", agent_name)
@@ -254,25 +255,40 @@ def read_invoice(agent_name, images, caption="", tracker=None, reference=None, q
 
 
 def pages_supported(agent_name, max_pages=MAX_PAGES):
-	"""How many pages one reading can take: the hub AI Function sends a single image."""
-	return 1 if frappe.db.get_value("AI Agent", agent_name, "ai_function") else max_pages
+	"""How many pages one reading can take. A hub AI Function takes as many as the hub sends."""
+	if not frappe.db.get_value("AI Agent", agent_name, "ai_function"):
+		return max_pages
+	return min(max_pages, _function_page_limit())
 
 
-def _read_with_function(function, query, image_b64, tracker, reference):
-	"""Run the hub function with the image as a data URL. Each model call is an AI Call."""
-	from finbyzai.hub.functions import MAX_IMAGE_URL_LENGTH, run_function
+def _function_page_limit():
+	"""Images one hub AI Function call sends: MAX_IMAGE_URLS, or 1 on a hub without `image_urls`."""
+	from finbyzai.hub import functions
 
-	image_url = f"data:image/jpeg;base64,{image_b64}"
-	if len(image_url) > MAX_IMAGE_URL_LENGTH:
-		# the function would send the text alone, and the model would read nothing
+	return getattr(functions, "MAX_IMAGE_URLS", 1)
+
+
+def _read_with_function(function, query, images, tracker, reference):
+	"""Run the hub function with the pages as data URLs. Each model call is an AI Call."""
+	from finbyzai.hub import functions
+
+	image_urls = [f"data:image/jpeg;base64,{image}" for image in images]
+	# the function leaves out an image over its limits, and the model would not read that page
+	if any(len(url) > functions.MAX_IMAGE_URL_LENGTH for url in image_urls):
 		raise ExtractionError("The image is too large to read. Please send a smaller photo or a PDF.")
+	total_limit = getattr(functions, "MAX_TOTAL_IMAGE_URL_LENGTH", None)
+	if total_limit and sum(map(len, image_urls)) > total_limit:
+		raise ExtractionError("The pages are too large to read together. Please send fewer pages or a smaller PDF.")
+	inputs = {"query": query}
+	if hasattr(functions, "MAX_IMAGE_URLS"):
+		inputs["image_urls"] = image_urls
+	else:
+		inputs["image_url"] = image_urls[0]  # an older hub; read_invoice sends it one page only
 	doctype, name = reference or (None, None)
 	started = frappe.utils.now()
 	result = {}
 	try:
-		result = run_function(
-			function, {"query": query, "image_url": image_url}, reference_doctype=doctype, reference_name=name
-		)
+		result = functions.run_function(function, inputs, reference_doctype=doctype, reference_name=name)
 	finally:
 		# usage counts even when the call fails; the function may call twice (a JSON repair,
 		# or the fallback model), so with a reference every AI Call since the start is read
