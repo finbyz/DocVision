@@ -3,12 +3,12 @@ name = "docvision"
 authors = [
     { name = "Finbyz", email = "info@finbyz.tech"}
 ]
-description = "DocVision"
-requires-python = ">=3.10"
+description = "Scan business cards into ERPNext Leads and Contacts, and turn supplier invoices sent on Telegram into Purchase Receipts"
+requires-python = ">=3.14,<3.15"
 readme = "README.md"
 dynamic = ["version"]
 dependencies = [
-    # "frappe~=15.0.0" # Installed and managed by bench.
+    # "frappe~=16.0.0" # Installed and managed by bench.
 ]
 
 [build-system]
