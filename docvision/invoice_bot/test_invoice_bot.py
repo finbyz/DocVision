@@ -472,6 +472,66 @@ class TestReviewFixes(UnitTestCase):
 		self.assertLessEqual(max(Image.open(io.BytesIO(base64.b64decode(b64))).size), 2400)
 
 
+class TestCodeReviewFixes(UnitTestCase):
+	"""Cases from reports/Docvision_Invoice_Bot_Code_Review.md (21 Dec 2026)."""
+
+	def test_zero_less_drawing_match_does_not_pick_between_two_items(self):
+		self.assertEqual(matching.drawing_matches("23T4500140_C", {"description": "BODY 23T4500104_C"}), matching.DRAWING_LOOSE)
+		po_lines = [
+			frappe._dict(po_line("a", "BODY-104", "GTV BODY CASTING", 1, "PO-A"), drawing_no="23T4500104_C"),
+			frappe._dict(po_line("b", "BODY-140", "GTV BODY CASTING", 1, "PO-B"), drawing_no="23T4500140_C"),
+		]
+		lines = [{"description": "GTV BODY CASTING Drg No.: 23T4500104_C", "qty": 1, "uom": "Nos"}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0].get("item_code"), "BODY-104")
+		# Only the zero-less look-alike is open: not taken at 100 without a check.
+		lines = [{"description": "GTV BODY CASTING Drg No.: 23T4500104_C", "qty": 1, "uom": "Nos"}]
+		matching.match_lines_to_po(lines, po_lines[1:], threshold=70)
+		self.assertEqual(lines[0].get("_by_drawing_loose"), {"BODY-140"})
+
+	def test_nos_with_pieces_filled_is_not_booked_as_kg(self):
+		po_lines = [po_line("w", "WD", 'GTV 18" 150# WEDGE (FLEXIBLE) A216 WCB', 370, uom="Kg", stock_uom="Nos", conversion_factor=5 / 370)]
+		lines = [{"description": '18"X150# GTV (FLEXIBLE) WEDGE', "qty": 5, "uom": "Nos", "pieces": 5, "rate": 140, "amount": 51800}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		(allocation,) = lines[0]["allocations"]
+		self.assertEqual((allocation["qty"], allocation["pieces"]), (370, 5))
+
+	def test_supplier_order_number_in_line_po_field_is_ignored(self):
+		from docvision.invoice_bot import processor
+
+		lines = [{"line_no": 1, "description": "BODY", "po_no": "PD0211/26-27"}]
+		with patch.object(matching, "find_purchase_order", return_value=None) as find:
+			processor.resolve_line_pos(lines, "Precise")
+		find.assert_not_called()
+		self.assertNotIn("_po_missing", lines[0])
+
+	def test_gstin_fallback_picks_the_closest_of_two_same_name_suppliers(self):
+		suppliers = [
+			frappe._dict(name="ACME-GJ", supplier_name="Acme Castings", gstin="24AAACA1234A1Z5"),
+			frappe._dict(name="ACME-MH", supplier_name="Acme Castings", gstin="27AAACA1234A1Z5"),
+		]
+		with (
+			patch.object(matching.frappe.db, "get_value", return_value=None),
+			patch.object(matching.frappe.db, "sql", return_value=[]),
+			patch.object(matching.frappe, "get_all", return_value=suppliers),
+		):
+			self.assertEqual(matching.match_supplier("ACME CASTINGS PVT LTD", "27AAACA1234A1Z6")[0], "ACME-MH")
+			# One character off both: no guess.
+			self.assertIsNone(matching.match_supplier("ACME CASTINGS PVT LTD", "25AAACA1234A1Z5")[0])
+
+	def test_auto_submit_holds_a_receipt_that_needs_checking(self):
+		from docvision.invoice_bot import processor
+
+		request = frappe._dict(items_matched=2, items_read=2, instructions_applied=None, invoice_total=1000)
+		pr = frappe._dict(grand_total=1000, flags=frappe._dict(dropped_charges=None))
+		clean = [{"matched": 1, "note": None}, {"matched": 1, "note": "Matched by drawing number."}]
+		self.assertEqual(processor.review_reasons(request, clean, pr, {}), [])
+		unsure = [{"matched": 1, "note": "Closest item in PO X (names differ). Check it."}]
+		self.assertEqual(processor.review_reasons(request, unsure, pr, {}), ["some lines need checking"])
+		pr.grand_total = 900
+		self.assertIn("the receipt total differs from the invoice", processor.review_reasons(request, clean, pr, {}))
+
+
 class TestUsageCost(UnitTestCase):
 	def result(self, usage, meta=None, model="openrouter/openai/gpt-4.1"):
 		from langchain_core.messages import AIMessage

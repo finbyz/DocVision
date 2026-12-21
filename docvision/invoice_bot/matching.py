@@ -205,22 +205,31 @@ def ocr_safe(code):
 	return code.translate(str.maketrans("ILO", "110"))
 
 
-def drawing_matches(drawing_no, line):
-	"""The PO line's drawing number is printed on the invoice line.
+DRAWING_EXACT, DRAWING_LOOSE = 2, 1
 
-	Suppliers often drop a zero ("23T450014_C" for "23T4500104_C"), so numbers are
-	also compared with zeros removed. Drawing numbers of one PO differ in their
-	other digits, so this does not join two different drawings.
+
+def drawing_matches(drawing_no, line):
+	"""How the PO line's drawing number is printed on the invoice line.
+
+	DRAWING_EXACT: the same number (allowing OCR look-alikes, I/1 and O/0).
+	DRAWING_LOOSE: the same once zeros are removed ("23T450014_C" for "23T4500104_C",
+	a supplier dropping a zero) or with a suffix letter left off. Loose can also join
+	two different drawings (104 and 140 both become 14), so callers use it only when
+	no other item matches the line that way. 0 when it is not printed.
 	"""
 	raw = norm_code(drawing_no)
 	code = ocr_safe(raw)
 	if len(code) < 5:
-		return False
+		return 0
 	tokens = {ocr_safe(norm_code(t)) for t in re.findall(r"[A-Z0-9][A-Z0-9_\-/.]{4,}", (line.get("description") or "").upper())}
-	if code in tokens or code.replace("0", "") in {t.replace("0", "") for t in tokens if any(c.isdigit() for c in t)}:
-		return True
+	if code in tokens:
+		return DRAWING_EXACT
+	if code.replace("0", "") in {t.replace("0", "") for t in tokens if any(c.isdigit() for c in t)}:
+		return DRAWING_LOOSE
 	# A suffix letter left off: BE023G00100 printed for BE023G00100I.
-	return raw[-1:].isalpha() and any(len(t) >= 6 and code[:-1] == t for t in tokens)
+	if raw[-1:].isalpha() and any(len(t) >= 6 and code[:-1] == t for t in tokens):
+		return DRAWING_LOOSE
+	return 0
 
 
 # --------------------------------------------------------------------------- supplier
@@ -270,19 +279,29 @@ def match_supplier(name_read, gstin_read):
 
 	suppliers = frappe.get_all("Supplier", filters={"disabled": 0}, fields=["name", "supplier_name", "gstin"])
 	read = company_key(name)
-	scored = sorted(
+	ranked = sorted(
 		((supplier_name_score(read, company_key(s.supplier_name or s.name)), s) for s in suppliers),
 		key=lambda x: -x[0],
-	)[:2]
+	)
+	scored = ranked[:2]
 	if scored and scored[0][0] >= SUPPLIER_NAME_THRESHOLD:
 		if len(scored) == 1 or scored[0][0] - scored[1][0] > AMBIGUITY_GAP:
 			return scored[0][1].name, "Name (similar)"
 	# GSTIN misread by a character or two (or mistyped in ERP) and a name that is close:
-	# both together are safe enough.
-	if GSTIN_RE.match(gstin) and scored and scored[0][0] >= 75:
-		best = scored[0][1]
-		if best.gstin and OSA.distance(norm_code(best.gstin), gstin) <= 2:
-			return best.name, "Name + GSTIN (close)"
+	# both together are safe enough. Look at every close name, not only the top one
+	# (one company can have a supplier per state), and take the single closest GSTIN.
+	if GSTIN_RE.match(gstin):
+		close = []
+		for score, s in ranked:
+			if score < 75:
+				break
+			if s.gstin:
+				distance = OSA.distance(norm_code(s.gstin), gstin)
+				if distance <= 2:
+					close.append((distance, s))
+		close.sort(key=lambda c: c[0])
+		if close and (len(close) == 1 or close[0][0] < close[1][0]):
+			return close[0][1].name, "Name + GSTIN (close)"
 	return None, f"No ERP supplier matches '{name}'" + (f" / GSTIN {gstin}" if gstin else "")
 
 
@@ -430,15 +449,24 @@ def match_lines_to_po(lines, po_lines, threshold, preferred_po=None, remaining=N
 		read = line_text(line)
 		code = norm_code(line.get("supplier_item_code"))
 		line_po = line.get("_po") or preferred_po
+		drawing = {pi: drawing_matches(po_line.get("drawing_no"), line) for pi, po_line in enumerate(po_lines)}
+		exact_items = {po_lines[pi].item_code for pi, how in drawing.items() if how == DRAWING_EXACT}
+		loose_items = {po_lines[pi].item_code for pi, how in drawing.items() if how}
 		scored = []
 		for pi, po_line in enumerate(po_lines):
+			how = drawing[pi]
+			# A loose drawing match counts only when no other item matches the line by
+			# drawing at all; an exact one always wins over loose ones.
+			by_drawing = how == DRAWING_EXACT or (how == DRAWING_LOOSE and not exact_items and len(loose_items) == 1)
 			if code and code == norm_code(po_line.item_code):
 				score = 100.0
 			elif conflict_penalty(read, [po_line.item_name, po_line.description]):
 				continue  # a clear clash (3" vs 4", BODY vs END COVER, CF3M vs CF8M, RF vs BW) is never this item
-			elif drawing_matches(po_line.get("drawing_no"), line):
+			elif by_drawing:
 				score = 100.0
 				line.setdefault("_by_drawing", set()).add(po_line.item_code)
+				if how == DRAWING_LOOSE:
+					line.setdefault("_by_drawing_loose", set()).add(po_line.item_code)
 			else:
 				score = line_score(read, [po_line.item_name, po_line.description, po_line.item_code])
 			if line_po and po_line.purchase_order == line_po:
@@ -480,6 +508,9 @@ def allocate(line, candidates, remaining, score):
 	weight_po = bool(candidates) and all(
 		flt(p.conversion_factor) and p.uom != p.stock_uom and norm_code(p.stock_uom) in PIECE_UOMS for p in candidates
 	)
+	if weight_po and pieces and abs(pieces - qty) < 0.001 and norm_code(line.get("uom")) in PIECE_UOMS:
+		# "5 Nos" with pieces also filled as 5: the qty is the piece count, not a weight.
+		pieces = 0
 	if weight_po and not pieces and qty and norm_code(line.get("uom")) in PIECE_UOMS:
 		# Billed as "2 Nos" against a PO in Kg: the 2 is the piece count. The weight is
 		# amount / rate when both are printed (the rate is per Kg), else the PO's weight.

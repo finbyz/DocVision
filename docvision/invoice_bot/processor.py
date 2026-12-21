@@ -31,7 +31,7 @@ class AskStore(Exception):
 
 def process_request(request_name, file_id=None, as_printed=False):
 	"""Process one invoice. Runs again after the store answers the bot's question
-	(read again with the answer) or taps "Go ahead as read" (as_printed: read again
+	(read again with the answer) or taps "Go ahead as printed" (as_printed: read again
 	without the unclear instructions; the first reading may have half applied them)."""
 	request = frappe.get_doc("Invoice Bot Request", request_name)
 	if request.status != "Queued":
@@ -298,6 +298,26 @@ def run(request, settings, file_id, state, as_printed=False):
 	state["pr"] = pr
 	request.purchase_receipt = pr.name
 	request.status = "Completed" if request.items_matched == request.items_read else "Needs Review"
+	if settings.submit_receipt:
+		state["held"] = review_reasons(request, lines, pr, state)
+		if not state["held"]:
+			pr.submit()
+
+
+def review_reasons(request, lines, pr, state):
+	"""Why a receipt the bot could submit on its own should stay a draft for the store."""
+	reasons = []
+	if request.items_matched != request.items_read:
+		reasons.append("some lines were not matched")
+	if any("Check it" in (line.get("note") or "") for line in lines if line.get("matched")):
+		reasons.append("some lines need checking")
+	if request.instructions_applied or state.get("unsure") or state.get("not_applied"):
+		reasons.append("your instructions changed the invoice")
+	if pr.flags.dropped_charges:
+		reasons.append("PO charges were left out")
+	if request.invoice_total and abs(flt(pr.grand_total) - flt(request.invoice_total)) > 1:
+		reasons.append("the receipt total differs from the invoice")
+	return reasons
 
 
 def save_invoice_file(request, content, image_b64=None):
@@ -343,6 +363,10 @@ def resolve_line_pos(lines, supplier):
 	for line in lines:
 		po_no = line.get("po_no") or po_number_in_line(line, supplier)
 		if not po_no:
+			continue
+		if not matching.looks_like_our_po(po_no):
+			# Not one of our PO numbers (the supplier's own order number read into the
+			# PO field): ignore it, the line goes with the invoice's PO.
 			continue
 		if po_no not in found:
 			found[po_no] = matching.find_purchase_order(po_no, supplier)
@@ -487,7 +511,9 @@ def match_items(lines, settings, supplier, purchase_order, branch=None):
 				notes.append(f"Piece count not printed; estimated as {line['_pieces_estimated']} from the PO weight. Check it.")
 			if flt(line.get("match_score")) < po_threshold and line.get("item_code") not in (line.get("_by_drawing") or ()):
 				notes.append(f"Closest item in PO {line.get('purchase_order')} (names differ). Check it.")
-			if line.get("item_code") in (line.get("_by_drawing") or ()):
+			if line.get("item_code") in (line.get("_by_drawing_loose") or ()):
+				notes.append("Matched by drawing number (printed slightly differently). Check it.")
+			elif line.get("item_code") in (line.get("_by_drawing") or ()):
 				notes.append("Matched by drawing number.")
 			if line.get("_po") and line.get("purchase_order") != line["_po"]:
 				notes.append(f"Invoice says PO {line['_po']}, matched to {line['purchase_order']}.")
@@ -585,7 +611,8 @@ def build_reply(request, settings, state):
 		return "\n".join(parts)
 
 	if request.purchase_receipt:
-		draft = "" if settings.submit_receipt else " (Draft)"
+		pr = state.get("pr")
+		draft = " (Draft)" if pr is None or pr.docstatus == 0 else ""
 		icon = "✅" if request.status == "Completed" else "⚠️"
 		parts.append(f"{icon} Purchase Receipt <b>{esc(request.purchase_receipt)}</b> created{draft}")
 	else:
@@ -655,7 +682,9 @@ def build_reply(request, settings, state):
 	if state["pages"] > read:
 		pages = "page was" if read == 1 else f"{read} pages were"
 		parts.append(f"ℹ️ The PDF has {state['pages']} pages. Only the first {pages} read.")
-	if request.purchase_receipt and not settings.submit_receipt:
+	if state.get("held"):
+		parts.append(f"Kept as a draft because {', '.join(state['held'])}.")
+	if request.purchase_receipt and (state.get("pr") is None or state["pr"].docstatus == 0):
 		parts.append("Tap Print to check the receipt, then Submit.")
 	parts.append(f"Ref: {esc(request.name)}")
 	return "\n\n".join(parts)

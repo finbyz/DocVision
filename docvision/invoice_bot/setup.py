@@ -194,9 +194,10 @@ def update_agent():
 	agent = frappe.get_doc("AI Agent", AGENT_NAME)
 	agent.output_schema = json.dumps(OUTPUT_SCHEMA, indent=1)
 	system = next((row for row in agent.messages if row.type == "system"), None)
-	if system and system.content.strip() in {p.strip() for p in OLD_PROMPTS}:
+	current = (system.content or "").strip() if system else ""
+	if system and (not current or current in {p.strip() for p in OLD_PROMPTS}):
 		system.content = SYSTEM_PROMPT
-	elif system and system.content.strip() != SYSTEM_PROMPT.strip():
+	elif system and current != SYSTEM_PROMPT.strip():
 		frappe.log_error(
 			"Invoice Bot: AI Agent prompt not updated",
 			f"The system prompt of '{AGENT_NAME}' was edited, so it was left as is. Compare it with "

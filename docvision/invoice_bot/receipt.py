@@ -140,9 +140,7 @@ def create_purchase_receipt(settings, supplier, lines, header):
 		pr.calculate_taxes_and_totals()
 
 	pr.insert()
-	if settings.submit_receipt:
-		pr.submit()
-	return pr
+	return pr  # processor.run submits it when Submit Receipt is on and nothing needs checking
 
 
 def attach_file(file_url, doctype, name):
