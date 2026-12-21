@@ -1,110 +1,87 @@
-# Doc Vision
+# DocVision
 
-## Overview
+DocVision is a Frappe app for ERPNext that turns paper into records. It reads business cards and supplier invoices with an AI model and creates the ERPNext record for you: a Contact, Lead, Customer or Supplier from a card, and a Purchase Receipt from a supplier invoice sent on Telegram. A person checks the result, and anything the app is not sure about is left for that person to decide.
 
-**Doc Vision** is a powerful Frappe app that utilizes OpenAI to scan business or other types of cards and automatically create Contact, Lead, Customer, or Supplier records within the Frappe framework. It enhances productivity by automating data extraction and entry, saving users the hassle of manual input.
+Built and maintained by [FinByz Tech](https://finbyz.tech/erpnext), an ERPNext partner founded in 2016.
 
-### Key Features
+## Who it is for
 
-- **Card Scanning**: Easily scan business cards or other cards directly within the Contact, Lead, Customer, or Supplier doctypes.
-- **AI-Powered Data Extraction**: Utilizes OpenAI's cutting-edge technology to accurately extract data from card images, including names, phone numbers, emails, companies, and addresses.
-- **Seamless Integration**: Works smoothly with core Frappe doctypes, providing a streamlined workflow.
-- **User-Friendly Interface**: Simple and intuitive card scanning, data extraction, and record creation.
+- Sales teams who come back from meetings and trade shows with a stack of business cards.
+- Stores teams who receive supplier invoices with every delivery and key each line into a Purchase Receipt by hand.
 
----
+## What the app adds
+
+### 1. Scan Card in the desk
+
+- A **Scan Card** item in the menu of the Contact, Lead, Customer and Supplier lists.
+- Upload a photo of a card, or take one with the device camera. The app reads the name, designation, company, email, phone numbers, website and address.
+- A new, unsaved form opens with those fields filled in. You review, correct anything and save.
+- Works with any OpenAI-compatible API (API key, base URL and model in **DocVision Settings**), or with an AI Agent from the FinByz AI app.
+
+### 2. Business card bot on Telegram
+
+- Sales users send a card photo to your Telegram bot from their phone.
+- The bot looks for an existing Contact by email or company domain, then for a matching Customer, then for a Lead. If it finds one, it replies with the record. If not, it creates a new Lead and Contact and sends back the details.
+- Only Telegram users you allow in **Telegram Setting** can use the bot.
+
+### 3. Invoice Bot: supplier invoice to Purchase Receipt
+
+- Stores users send a photo or PDF of a supplier invoice to a second Telegram bot. JPG, PNG, WEBP and multi-page PDF files are accepted.
+- The app reads the supplier, invoice number and date, PO number and every line (description, supplier item code, HSN, quantity, UOM, rate and amount).
+- It matches the supplier, finds the open Purchase Order (from the PO number, or from the supplier's open POs when the number is missing) and matches each line to a PO line or to the Item master.
+- Matching is careful by design: sizes, pressure classes, material grades and end connections must agree, so a 3 inch item is not matched to a 4 inch one. When unsure, a line is left unmatched and shown to the user rather than guessed.
+- It creates a Purchase Receipt with the invoice attached, and replies on Telegram with the receipt number, a link and any lines that need a look.
+- Users can add instructions in the photo caption (skip a row, change a quantity, use another PO). If the bot needs an answer, it asks a question in the chat and waits.
+- A supplier invoice already booked is flagged as a duplicate, not booked twice.
+- Every invoice is logged as an **Invoice Bot Request** with its status (Queued, Processing, Waiting for Answer, Completed, Needs Review, Failed, Duplicate), what was read and how each line was matched.
+- You choose whether receipts stay as drafts or are submitted. Any receipt with a warning stays a draft for the store to check.
+- A scheduled job every 10 minutes marks requests that got stuck as failed, so nothing waits silently.
+
+### DocTypes
+
+| DocType | Purpose |
+| --- | --- |
+| DocVision Settings | API key, base URL and default model for Scan Card |
+| Telegram Setting | Card bot token, AI Agent and allowed Telegram users |
+| Invoice Bot Settings | Invoice Bot token, webhook, AI Agent, company, branch, warehouse, run-as user, match scores, auto-submit |
+| Invoice Bot User | Telegram users allowed to send invoices, linked to an ERP user and store branch |
+| Invoice Bot Request | One row per invoice received, with what was read, how it was matched and the Purchase Receipt made |
 
 ## Installation
 
-### Pre-requisites
+DocVision needs ERPNext and the [FinByz AI](https://github.com/finbyz/FinByzAI) app.
 
-1. Frappe Framework version 14 or higher.
-2. An OpenAI API key for accessing data extraction services.
+```bash
+bench get-app https://github.com/finbyz/FinByzAI.git --branch version-16
+bench get-app https://github.com/finbyz/DocVision.git --branch version-16
+bench --site your-site install-app finbyzai
+bench --site your-site install-app docvision
+```
 
-### Steps to Install
+## Set-up and first use
 
-1. Run the following commands to install the **Doc Vision** app:
+1. **Card scanning:** open **DocVision Settings** and enter your API key, base URL and model. Open the Contact list, choose **Scan Card** from the menu and upload a card.
+2. **Card bot:** create a bot with Telegram's BotFather. In **Telegram Setting**, enter the bot token, pick the AI Agent and add the Telegram IDs of the users who may use it.
+3. **Invoice Bot:** open **Invoice Bot Settings**. Enter the bot token, then use **Create AI Agent** and **Register Webhook**. Set the company, branch, accepted warehouse and the user the receipts are made as, the match scores, and whether to submit receipts. Allow each stores user in **Invoice Bot User** and link them to their ERP user.
+4. Send `/start` to the bot, then send one invoice. Use `/status` to see your last invoice.
 
-   ```bash
-   # Get the Doc Vision app from the repository
-   bench get-app https://github.com/finbyz/DocVision.git
+For the best reading, send invoice photos as a file so Telegram does not compress them, one invoice at a time, flat and in good light.
 
-   # Install Doc Vision on your site
-   bench --site [your-site-name] install-app docvision
-   ```
+## Supported versions
 
-2. Configure the OpenAI API key:
+| Branch | Frappe / ERPNext | Features |
+| --- | --- | --- |
+| version-16 | 16 (FinByz AI needs Frappe 16.60 or later) | Scan Card, card bot, Invoice Bot |
+| version-15 | 15 | Scan Card |
+| version-14 | 14 | Scan Card, card bot |
 
-   - Navigate to **Doc Vision Settings** in the Frappe desk.
-   - Enter your OpenAI API key to enable AI-based data extraction.
+## Documentation and support
 
----
+- Source code and issues: [DocVision on GitHub](https://github.com/finbyz/DocVision)
+- More open-source apps: [ERPNext apps by FinByz](https://finbyz.tech/erpnext/apps)
+- Need help with set-up or changes? [Contact FinByz Tech](https://finbyz.tech/contact)
+- Privacy policy: [finbyz.tech/privacy-policy](https://finbyz.tech/privacy-policy)
 
-## Usage Guide
+## Licence
 
-### Scanning a Card
-
-1. **Access the Doctype**: 
-   Go to the **Contact**, **Lead**, **Customer**, or **Supplier** doctype where you want to add a new record.
-![](https://finbyz.tech/files/access_documentd0fa05.png)
-    
-2. **Scan Card**: 
-   Click the "Scan Card" button located in the sidebar to start the scanning process.
-![](https://finbyz.tech/files/access_document5b9ac1.png)
-
-3. **Upload or Capture Image**:
-   - Either use your device camera to capture an image of the business card, or upload an image from your files.
-![](https://finbyz.tech/files/upload_card.png)
-   
-4. **AI Data Extraction**:
-   - The app will utilize OpenAI to extract relevant data from the card, such as name, contact details, and company information.
-
-5. **Review and Edit**:
-   - Review the extracted information for accuracy. You can edit or update any fields before finalizing the record.
-![](https://finbyz.tech/files/after_scane.png)
-
-6. **Save the Record**:
-   - Once satisfied, select the type of record you want to create (Contact, Lead, Customer, or Supplier) and save the new entry.
-
----
-
-## Configuration
-
-### OpenAI API Setup
-
-To use OpenAI for data extraction, you need to configure the app with your OpenAI API key.
-
-1. Navigate to **Doc Vision Settings**.
-2. Enter your **OpenAI API Key**.
-3. Enter your **Base Url**.
-4. Save the settings.
-
-> **Note**: You can use any other API that supports OpenAI and JSON output.
-
-You can also adjust settings like field mapping to ensure the extracted data is stored in the appropriate Frappe fields.
-
----
-
-## Troubleshooting
-
-### Common Issues
-
-1. **API Key Not Configured**: 
-   - Make sure the OpenAI API key is correctly entered in the Doc Vision settings.
-   
-2. **Incomplete Data Extraction**: 
-   - Ensure the card image is clear and contains relevant information. OCR might not work well with poor quality images.
-
-3. **Installation Issues**:
-   - If the app fails to install, check your Frappe version and make sure it meets the minimum requirements.
-
----
-
-## License
-
-Doc Vision is licensed under the [GNU GENERAL PUBLIC LICENSE](license.txt).
-
----
-
-## Support
-
-If you encounter any issues or have questions about the app, feel free to open an issue on the [GitHub repository](https://github.com/finbyz/DocVision/issues).
+GNU General Public License v3.0. See [license.txt](license.txt).
