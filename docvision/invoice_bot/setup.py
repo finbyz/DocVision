@@ -168,7 +168,12 @@ def ensure_agent():
 
 
 def _ensure_function():
-	"""The hub function, synced now if the hub's after_migrate has not made it yet."""
+	"""The hub function, synced now if the hub's after_migrate has not made it yet.
+
+	None on a finbyzai without the hub (before 16.2.0): the agent then reads on its own prompt and LLM.
+	"""
+	if not frappe.db.exists("DocType", "AI Function"):
+		return None
 	if not frappe.db.exists("AI Function", FUNCTION_NAME):
 		from finbyzai.hub import registry
 
@@ -178,8 +183,10 @@ def _ensure_function():
 
 def _link_unchanged_agent(function):
 	"""Move the agent this app made to the hub function, unless an admin changed its prompt."""
+	if not function:
+		return
 	agent = frappe.get_doc("AI Agent", AGENT_NAME)
-	if agent.ai_function or agent.flow_agent or not function:
+	if agent.ai_function or agent.flow_agent:
 		return
 	system = "\n\n".join(m.content or "" for m in agent.messages if m.type == "system")
 	if system.strip() not in {p.strip() for p in (SYSTEM_PROMPT, *OLD_PROMPTS)}:

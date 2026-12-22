@@ -219,7 +219,7 @@ def read_invoice(agent_name, images, caption="", tracker=None, reference=None, q
 			f"\n\nYou asked the store: {question.strip()}\nThe store answered: {answer.strip()[:MAX_INSTRUCTION_CHARS]}\n"
 			"Apply the answer. Ask again only if the answer still leaves it impossible to decide."
 		)
-	function = frappe.db.get_value("AI Agent", agent_name, "ai_function")
+	function = hub_function(agent_name)
 	if function:
 		if len(images) > _function_page_limit():
 			# an older hub sends one image only; the other pages would be dropped unread
@@ -254,9 +254,16 @@ def read_invoice(agent_name, images, caption="", tracker=None, reference=None, q
 	return _clean_items(data), service.agent_doc.llm
 
 
+def hub_function(agent_name):
+	"""The hub AI Function the agent is linked to. None on a finbyzai without the hub (before 16.2.0)."""
+	if not frappe.get_meta("AI Agent").has_field("ai_function"):
+		return None
+	return frappe.db.get_value("AI Agent", agent_name, "ai_function")
+
+
 def pages_supported(agent_name, max_pages=MAX_PAGES):
 	"""How many pages one reading can take. A hub AI Function takes as many as the hub sends."""
-	if not frappe.db.get_value("AI Agent", agent_name, "ai_function"):
+	if not hub_function(agent_name):
 		return max_pages
 	return min(max_pages, _function_page_limit())
 

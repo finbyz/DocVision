@@ -3,6 +3,8 @@
 
 import base64
 import io
+import unittest
+from importlib.util import find_spec
 from unittest.mock import patch
 
 import frappe
@@ -869,6 +871,64 @@ class TestWebhook(IntegrationTestCase):
 			self.post(self.tap(f"iq:cancel:{name}"))
 			self.assertEqual(frappe.db.get_value("Invoice Bot Request", name, "status"), "Failed")
 
+
+class TestWithoutHub(IntegrationTestCase):
+	"""A finbyzai before 16.2.0 has no hub: no AI Function doctype and no ai_function field."""
+
+	def setUp(self):
+		from docvision.invoice_bot import setup
+
+		real_exists, real_meta = frappe.db.exists, frappe.get_meta
+
+		def exists(doctype, name=None, *args, **kwargs):
+			if (doctype, name) == ("DocType", "AI Function"):
+				return None
+			return real_exists(doctype, name, *args, **kwargs)
+
+		def get_meta(doctype, *args, **kwargs):
+			if doctype == "AI Agent":
+				return frappe._dict(has_field=lambda field: field != "ai_function")
+			return real_meta(doctype, *args, **kwargs)
+
+		self.agent = setup.AGENT_NAME
+		for target, new in (("exists", exists), ("get_meta", get_meta)):
+			patcher = patch.object(frappe.db if target == "exists" else frappe, target, new)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+		# any import of the hub fails, as it does on that version
+		blocked = patch.dict("sys.modules", {"finbyzai.hub": None})
+		blocked.start()
+		self.addCleanup(blocked.stop)
+
+	def test_setup_does_not_need_the_hub(self):
+		from docvision.invoice_bot import setup
+
+		self.assertIsNone(setup._ensure_function())
+		setup._link_unchanged_agent(None)
+
+	def test_every_page_is_read_by_the_agent(self):
+		from docvision.invoice_bot import extraction
+
+		self.assertEqual(extraction.pages_supported(self.agent), extraction.MAX_PAGES)
+		agent = frappe._dict(
+			llm="openai/gpt-4.1",
+			messages=[frappe._dict(type="human", content_type="image", content="base64:{image_b64}")],
+		)
+		agent.append = lambda field, row: agent[field].append(frappe._dict(row))
+		output = {"is_invoice": True, "items": [{"description": "Body casting", "qty": 2}]}
+		with (
+			patch.object(extraction.frappe, "get_doc", return_value=agent),
+			patch("finbyzai.ai.agent.agent_service.AgentService") as service,
+		):
+			service.return_value.invoke.return_value = output
+			service.return_value.agent_doc = agent
+			data, model = extraction.read_invoice(self.agent, ["AAAA", "BBBB"])
+		sent = service.return_value.invoke.call_args.kwargs
+		self.assertEqual((sent["image_b64"], sent["page_2_b64"]), ("AAAA", "BBBB"))
+		self.assertEqual((data["items"][0]["description"], model), ("Body casting", "openai/gpt-4.1"))
+
+
+@unittest.skipUnless(find_spec("finbyzai.hub"), "the installed finbyzai has no hub")
 class TestHubReader(IntegrationTestCase):
 	"""The reading runs as the hub AI Function supplier_invoice_reader (TASK41818)."""
 
