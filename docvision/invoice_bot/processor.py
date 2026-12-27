@@ -27,10 +27,10 @@ def process_request(request_name, file_id):
 	settings = frappe.get_single("Invoice Bot Settings")
 	request.db_set("status", "Processing", commit=True)
 	started = time.monotonic()
-	frappe.set_user(settings.run_as_user or "Administrator")
 
 	state = {"pr": None, "existing": None, "pages": 1, "usage": UsageTracker()}
 	try:
+		frappe.set_user(get_run_as_user(settings))
 		run(request, settings, file_id, state)
 	except (StopProcessing, ExtractionError) as e:
 		frappe.db.rollback()
@@ -77,6 +77,14 @@ def process_request(request_name, file_id):
 
 		buttons = receipt_buttons(receipt)
 	telegram.send_message(request.chat_id, request.reply_message, reply_to=request.message_id, buttons=buttons)
+
+
+def get_run_as_user(settings):
+	"""The ERP user receipts are created as. Never falls back to Administrator."""
+	user = settings.run_as_user
+	if not user or not frappe.db.get_value("User", user, "enabled"):
+		raise StopProcessing("The bot's Run As User is not set or is disabled. Ask your ERP admin.")
+	return user
 
 
 USAGE_FIELDS = ("ai_model", "input_tokens", "output_tokens", "total_tokens", "ai_cost", "cost_source")
