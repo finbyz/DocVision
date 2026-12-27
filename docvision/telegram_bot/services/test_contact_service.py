@@ -1,8 +1,8 @@
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from docvision.telegram_bot.services.contact_service import process_contact_or_lead
+from docvision.telegram_bot.services.contact_service import process_contact_or_lead, record_sender
 
 
 class TestContactService(TestCase):
@@ -86,3 +86,26 @@ class TestContactService(TestCase):
 
         self.assertFalse(result["success"])
         find_customer.assert_not_called()
+
+    def test_sender_is_noted_on_every_record(self):
+        lead, contact = MagicMock(), MagicMock()
+        record_sender({"id": 42, "first_name": "<b>Asha</b>", "last_name": "P"}, lead, contact)
+
+        for doc in (lead, contact):
+            kind, text = doc.add_comment.call_args.args
+            self.assertEqual(kind, "Info")
+            self.assertIn("&lt;b&gt;Asha&lt;/b&gt; P (Telegram ID 42)", text)
+
+    @patch("docvision.telegram_bot.services.contact_service.log_exception")
+    def test_failed_sender_note_does_not_fail_the_card(self, log):
+        lead, contact = MagicMock(), MagicMock()
+        lead.add_comment.side_effect = ValueError
+        record_sender({"id": 42}, lead, contact)
+
+        log.assert_called_once()
+        contact.add_comment.assert_called_once()
+
+    def test_unknown_sender_adds_no_note(self):
+        lead = MagicMock()
+        record_sender(None, lead)
+        lead.add_comment.assert_not_called()

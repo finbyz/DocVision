@@ -107,7 +107,7 @@ def process_business_card_image(message, chat_id, text_context=""):
         # Process Contact/Lead
         send_telegram_message(chat_id, "💾 Creating contact/lead...")
         stage = "contact_lead_processing"
-        result = process_contact_or_lead(structured_data)
+        result = process_contact_or_lead(structured_data, sender=message.get('from'))
         
         # Send final result
         if result.get('success'):

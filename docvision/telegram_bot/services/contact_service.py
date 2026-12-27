@@ -2,6 +2,8 @@
 Contact and Lead service
 Handles all contact/lead creation and management logic
 """
+from frappe.utils import escape_html
+
 from docvision.telegram_bot.utils.formatters import (
     format_existing_party_message,
     format_existing_contact_message,
@@ -20,7 +22,21 @@ from docvision.telegram_bot.services.create_service import (
 )
 
 
-def process_contact_or_lead(data):
+def record_sender(sender, *docs):
+    """Note on each record who sent the card. The bot saves as Guest, so the owner does not tell."""
+    if not (sender and sender.get("id")):
+        return
+    name = " ".join(x for x in (sender.get("first_name"), sender.get("last_name")) if x) or "Unknown name"
+    text = f"Business card sent to the Telegram bot by {escape_html(name)} (Telegram ID {escape_html(str(sender['id']))})."
+    for doc in docs:
+        try:
+            doc.add_comment("Info", text)
+        except Exception:
+            # the record is already saved; a missing note must not be reported as a failed card
+            log_exception("Card Sender Note Error", document=doc.name)
+
+
+def process_contact_or_lead(data, sender=None):
     """
     Main flow for processing contact/lead from extracted data
     Follows the exact n8n logic
@@ -64,6 +80,7 @@ def process_contact_or_lead(data):
         if customer:
             stage = "customer_contact_creation"
             contact = create_contact_with_party(data, "Customer", customer['name'])
+            record_sender(sender, contact)
             return {
                 "success": True,
                 "message": format_contact_created_with_party_message(
@@ -77,6 +94,7 @@ def process_contact_or_lead(data):
         if lead:
             stage = "lead_contact_creation"
             contact = create_contact_with_party(data, "Lead", lead['name'])
+            record_sender(sender, contact)
             return {
                 "success": True,
                 "message": format_contact_created_with_party_message(
@@ -89,6 +107,7 @@ def process_contact_or_lead(data):
         lead = create_lead_from_data(data)
         stage = "new_lead_contact_creation"
         contact = create_contact_with_party(data, "Lead", lead.name)
+        record_sender(sender, lead, contact)
         
         return {
             "success": True,
