@@ -1,9 +1,19 @@
 """
 Search service for finding existing contacts, customers, and leads
 """
+import re
+
 import frappe
 
 from docvision.telegram_bot.utils.logging import log_exception
+
+
+DOMAIN_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
+
+
+def like_text(value):
+    """Text from the card for use inside LIKE, so % and _ on a card are not wildcards."""
+    return re.sub(r"([\\%_])", r"\\\1", value)
 
 
 def get_contact_with_domain_or_email(data):
@@ -136,7 +146,7 @@ def get_contact_with_domain_or_email(data):
             domain = domain.split('/')[0]
             domain = domain.split(':')[0]  # Remove port
             
-            if domain:
+            if DOMAIN_RE.match(domain):
                 # FIXED: Only match exact domain in email addresses
                 # Removed company_name LIKE which was too broad
                 contacts = frappe.db.sql("""
@@ -239,7 +249,7 @@ def find_customer_by_company_name(company_name):
         # Fall back to partial match
         customer = frappe.db.get_value(
             "Customer",
-            {"customer_name": ["like", f"%{company_name}%"]},
+            {"customer_name": ["like", f"%{like_text(company_name)}%"]},
             ["name", "customer_name"],
             as_dict=True,
             order_by="modified desc"
@@ -276,7 +286,7 @@ def find_lead_by_company_name(company_name):
             AND status != 'Converted'
             ORDER BY modified DESC
             LIMIT 1
-        """, (f"%{company_name}%",), as_dict=True)
+        """, (f"%{like_text(company_name)}%",), as_dict=True)
         
         return leads[0] if leads else None
     except Exception:
