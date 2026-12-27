@@ -1,10 +1,10 @@
 app_name = "docvision"
 app_title = "Docvision"
 app_publisher = "Finbyz"
-app_description = "DocVision"
+app_description = "Scan business cards into Leads and Contacts, and turn supplier invoices sent on Telegram into Purchase Receipts"
 app_email = "info@finbyz.tech"
 app_license = "gpl-3.0"
-required_apps = ["finbyz/finbyzai"]
+required_apps = ["frappe/erpnext", "finbyz/finbyzai"]
 
 # the Invoice Bot reads invoices with a hub AI Function (FinByzAI hub)
 finbyzai_prompts = ["docvision.invoice_bot.setup.prompts"]
@@ -244,3 +244,13 @@ scheduler_events = {
 # 	"Logging DocType Name": 30  # days to retain logs
 # }
 
+
+# Apps screen tile (added Dec 2026, FinByz logo set)
+add_to_apps_screen = [
+	{
+		"name": "docvision",
+		"logo": "/assets/docvision/images/docvision-logo.svg",
+		"title": "DocVision",
+		"route": "/app",
+	}
+]

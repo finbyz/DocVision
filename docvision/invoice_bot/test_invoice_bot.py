@@ -3,6 +3,8 @@
 
 import base64
 import io
+import unittest
+from importlib.util import find_spec
 from unittest.mock import patch
 
 import frappe
@@ -12,19 +14,34 @@ from werkzeug.test import EnvironBuilder
 from werkzeug.wrappers import Request
 
 from docvision.invoice_bot import matching
-from docvision.invoice_bot.extraction import ExtractionError, UsageTracker, to_jpeg_base64
+from docvision.invoice_bot.extraction import ExtractionError, UsageTracker, add_page_messages, to_jpeg_base64, to_jpeg_pages
 
 
-def po_line(name, item_code, item_name, pending_qty=1, purchase_order="PO-1", uom="Nos"):
+def po_line(
+	name, item_code, item_name, pending_qty=1, purchase_order="PO-1", uom="Nos", description=None,
+	stock_uom=None, conversion_factor=1,
+):
 	return frappe._dict(
 		name=name,
 		purchase_order=purchase_order,
 		item_code=item_code,
 		item_name=item_name,
-		description=item_name,
+		description=description or item_name,
 		pending_qty=pending_qty,
 		uom=uom,
+		stock_uom=stock_uom or uom,
+		conversion_factor=conversion_factor,
 		rate=10,
+	)
+
+
+def casting_line(name, item_code, part, kg, pieces, purchase_order="PO-1", size='1"', klass="150#", grade="A351 CF3M"):
+	"""A casting PO line: bought by Kg, stocked by piece, like our real casting POs."""
+	short = {"END COVER": "EC", "BODY": "BD"}[part]
+	return po_line(
+		name, item_code, f"2-FBV {size.strip(chr(34))} {klass.strip('#')} RF {short} {grade.split()[-1]} IC", kg, purchase_order,
+		uom="Kg", description=f"2-FBV {size} {klass} RF {part} {grade} IC CASTING", stock_uom="Nos",
+		conversion_factor=pieces / kg,
 	)
 
 
@@ -73,6 +90,7 @@ class TestMatching(UnitTestCase):
 		po_lines = [po_line("a", "D19", "DRILL 19 MM HSS", 1)]
 		matching.match_lines_to_po(lines, po_lines, threshold=70)
 		self.assertEqual(sum(1 for line in lines if line.get("matched")), 1)
+		self.assertEqual(next(line for line in lines if not line.get("matched")).get("_used_up"), "D19")
 
 	def test_named_po_wins_over_older_po(self):
 		lines = [{"description": "DRILL 19 MM HSS", "qty": 1}]
@@ -97,6 +115,240 @@ class TestMatching(UnitTestCase):
 		self.assertIsNone(matching.parse_date("not a date"))
 
 
+class TestCastingAndMultiPO(UnitTestCase):
+	"""Delivery memos for castings: one invoice line, many PO lines; several POs per invoice."""
+
+	def test_invoice_line_is_split_over_one_piece_po_lines(self):
+		# Atul Technocast: PO has one line per piece; invoice bills 5 Nos, 5.625 Kg on one line.
+		po_lines = [casting_line(f"ec{i}", "EC1", "END COVER", 1.11, 1) for i in range(5)]
+		po_lines += [casting_line(f"bd{i}", "BD1", "BODY", 1.335, 1) for i in range(5)]
+		lines = [
+			{"description": '2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 5.625, "uom": "Kg", "pieces": 5},
+			{"description": '2 FBV 1" 150# RF BODY CF3M (KG)', "qty": 6.6, "uom": "Kg", "pieces": 5},
+		]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		end_cover, body = lines
+		self.assertEqual([a["po_line"].name for a in end_cover["allocations"]], [f"ec{i}" for i in range(5)])
+		self.assertEqual([a["po_line"].name for a in body["allocations"]], [f"bd{i}" for i in range(5)])
+		for allocation in end_cover["allocations"]:
+			self.assertAlmostEqual(allocation["qty"], 1.125)
+			self.assertEqual(allocation["pieces"], 1)
+			self.assertAlmostEqual(allocation["qty"] * allocation["conversion_factor"], 1)
+		self.assertAlmostEqual(sum(a["qty"] for a in body["allocations"]), 6.6)
+
+	def test_body_and_end_cover_are_not_confused(self):
+		self.assertGreater(matching.conflict_penalty("RF BODY CF3M", ["RF EC CF3M", "RF END COVER CF3M"]), 0)
+		self.assertEqual(matching.conflict_penalty("RF END COVER CF3M", ["RF EC CF3M"]), 0)
+
+	def test_material_grade_must_agree(self):
+		po_lines = [
+			po_line("w", "ECW", "2-FBV 1 150 RF EC WCB IC", description='2-FBV 1" 150# RF END COVER A216 WCB IC CASTING'),
+			po_line("c", "ECC", "2-FBV 1 150 RF EC CF3M IC", description='2-FBV 1" 150# RF END COVER A351 CF3M IC CASTING'),
+		]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 1}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0]["item_code"], "ECC")
+		only_wcb = [{"description": '2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 1}]
+		matching.match_lines_to_po(only_wcb, po_lines[:1], threshold=70)
+		self.assertFalse(only_wcb[0].get("matched"))
+
+	def test_size_decides_between_3_and_4_inch(self):
+		# Prathana Alloys: same PO has 3" and 4" bodies; the memo line says 4", 30 pcs, 881.1 Kg.
+		po_lines = [
+			casting_line("b3", "BD3", "BODY", 701.2, 37, size='3"', klass="300#", grade="A216 WCB"),
+			casting_line("b4", "BD4", "BODY", 391.5, 13, size='4"', klass="300#", grade="A216 WCB"),
+			casting_line("e4", "EC4", "END COVER", 344.2, 13, size='4"', klass="300#", grade="A216 WCB"),
+		]
+		lines = [{"description": '2-FBV 4" x 300# RF BODY ASTM A216 Gr. WCB CASTING', "qty": 881.1, "uom": "Kg", "pieces": 30}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0]["item_code"], "BD4")
+
+	def test_whole_lot_on_one_po_line_gets_actual_weight_per_piece(self):
+		po_lines = [casting_line("b3", "BD3", "BODY", 701.2, 37, size='3"', klass="300#", grade="A216 WCB")]
+		lines = [{"description": '2-FBV 3" x 300# RF BODY', "qty": 559.2, "uom": "Kg", "pieces": 30}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		(allocation,) = lines[0]["allocations"]
+		self.assertAlmostEqual(allocation["qty"], 559.2)
+		self.assertAlmostEqual(allocation["conversion_factor"], 30 / 559.2)
+		self.assertFalse(lines[0].get("_over"))
+
+	def test_extra_pieces_go_on_the_last_po_line_and_are_flagged(self):
+		po_lines = [casting_line(f"ec{i}", "EC1", "END COVER", 1.11, 1) for i in range(2)]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF3M', "qty": 3.3, "uom": "Kg", "pieces": 3}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([a["pieces"] for a in lines[0]["allocations"]], [1, 2])
+		self.assertTrue(lines[0]["_over"])
+
+	def test_qty_is_spread_over_lines_without_pieces(self):
+		po_lines = [po_line("a", "D19", "DRILL 19 MM HSS", 10), po_line("b", "D19", "DRILL 19 MM HSS", 10)]
+		lines = [{"description": "DRILL 19 MM HSS", "qty": 15}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([(a["po_line"].name, a["qty"]) for a in lines[0]["allocations"]], [("a", 10), ("b", 5)])
+
+	def test_each_line_goes_to_the_po_printed_on_it(self):
+		po_lines = [
+			po_line("old", "D19", "DRILL 19 MM HSS", 5, purchase_order="PO-OLD"),
+			po_line("new", "D19", "DRILL 19 MM HSS", 5, purchase_order="PO-NEW"),
+		]
+		lines = [
+			{"description": "DRILL 19 MM HSS", "qty": 5, "_po": "PO-NEW"},
+			{"description": "DRILL 19 MM HSS", "qty": 5, "_po": "PO-OLD"},
+		]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([line["purchase_order"] for line in lines], ["PO-NEW", "PO-OLD"])
+
+	def test_open_qty_is_shared_between_matching_passes(self):
+		remaining = {}
+		po_lines = [po_line("a", "D19", "DRILL 19 MM HSS", 5)]
+		first = [{"description": "DRILL 19 MM HSS", "qty": 5}]
+		matching.match_lines_to_po(first, po_lines, threshold=70, remaining=remaining)
+		second = [{"description": "DRILL 19 MM HSS", "qty": 5}]
+		matching.match_lines_to_po(second, [po_line("a", "D19", "DRILL 19 MM HSS", 5)], threshold=70, remaining=remaining)
+		self.assertFalse(second[0].get("matched"))
+
+	def test_weight_only_line_gets_estimated_whole_pieces(self):
+		po_lines = [casting_line(f"ec{i}", "EC1", "END COVER", 1.11, 1) for i in range(5)]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF3M', "qty": 5.625, "uom": "kg"}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0]["_pieces_estimated"], 5)
+		self.assertEqual([a["pieces"] for a in lines[0]["allocations"]], [1] * 5)
+
+	def test_po_rounding_does_not_make_fractional_pieces(self):
+		# 5.34 Kg pending at 0.18692 pieces/Kg is 0.998 pieces: that is one piece.
+		po_lines = [
+			po_line("old", "W6", 'GTV 6" 150# WEDGE WCB', 5.34, "PO-OLD", uom="Kg", stock_uom="Nos", conversion_factor=0.18692),
+			po_line("new", "W6", 'GTV 6" 150# WEDGE WCB', 10.72, "PO-NEW", uom="Kg", stock_uom="Nos", conversion_factor=0.18657),
+		]
+		lines = [{"description": 'GTV 6" 150# WEDGE WCB', "qty": 16.2, "uom": "Kg", "pieces": 3}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual([(a["po_line"].name, a["pieces"]) for a in lines[0]["allocations"]], [("old", 1), ("new", 2)])
+
+	def test_pieces_billed_on_a_kg_po_use_amount_over_rate(self):
+		po_lines = [po_line("w", "WD", 'GTV 18" 150# WEDGE (FLEXIBLE) A216 WCB', 144, uom="Kg", stock_uom="Nos", conversion_factor=2 / 144)]
+		lines = [{"description": '18"X150# GTV (FLEXIBLE) WEDGE', "qty": 2, "uom": "Nos", "rate": 140, "amount": 20720}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		(allocation,) = lines[0]["allocations"]
+		self.assertEqual((allocation["qty"], allocation["pieces"]), (148, 2))
+
+	def test_misread_piece_count_is_taken_from_the_po_weight(self):
+		po_lines = [po_line("y", "YK", 'GTV 18 150 YK WCB C', 49.5, uom="Kg", stock_uom="Nos", conversion_factor=2 / 49.5)]
+		lines = [{"description": '18"X150# GTV YOKE', "qty": 25, "uom": "Kg", "pieces": 2}]
+		matching.match_lines_to_po(lines, po_lines, threshold=40)
+		(allocation,) = lines[0]["allocations"]
+		self.assertEqual((allocation["qty"], allocation["pieces"]), (25, 1))
+		self.assertEqual(lines[0]["_pieces_read"], 2)
+
+	def test_line_on_a_fully_received_po_takes_the_other_invoice_po(self):
+		from docvision.invoice_bot import processor
+
+		yoke = po_line("y", "YK", "GTV 18 150 YK WCB C", 49.5, "SD2600626", uom="Kg", stock_uom="Nos", conversion_factor=2 / 49.5)
+		lines = [
+			{"line_no": 2, "description": '18"X150# GTV YOKE', "qty": 25, "uom": "Kg", "pieces": 1, "_po_done": "SD2600608"},
+			{"line_no": 4, "description": '18"X150# GTV YOKE', "qty": 24.5, "uom": "Kg", "pieces": 1, "_po": "SD2600626"},
+		]
+		settings = frappe._dict(po_item_match_threshold=70, match_open_purchase_orders=0)
+		with (
+			patch.object(matching, "get_open_po_lines", return_value=[yoke]),
+			patch.object(processor.frappe.db, "get_single_value", return_value="Yes"),
+		):
+			processor.match_items(lines, settings, "Gold Techno Art", "SD2600626")
+		self.assertEqual([(l.get("purchase_order"), l.get("_pieces_used")) for l in lines], [("SD2600626", 1), ("SD2600626", 1)])
+		self.assertIn("already fully received", lines[0]["note"])
+		self.assertNotIn("_over", lines[0])
+
+	def test_drawing_number_matches_even_with_a_dropped_zero(self):
+		self.assertTrue(matching.drawing_matches("23T4500104_C", {"description": "WEDGE Drg No.: 23T450014_C"}))
+		self.assertFalse(matching.drawing_matches("23T4500101_C", {"description": "WEDGE Drg No.: 23T450014_C"}))
+
+	def test_supplier_wording_for_packing_and_grades(self):
+		self.assertEqual(matching.grades_in("SPW GASKET (SS-316L+GRAPHITE)"), matching.grades_in("A240 SS316L"))
+		lines = [{"description": "BRAIDED AND GRAPHITE RING SETS 132X103X15 MM", "qty": 4, "uom": "SETS"}]
+		po_lines = [po_line("p", "P085", "PACKING(2-BRD+7-DM) 132X103X15 GRAPHITE BO", 4, uom="Set")]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0].get("item_code"), "P085")
+
+	def test_heat_and_drawing_numbers_are_not_scored_as_text(self):
+		self.assertEqual(matching.clean_description('18"X150# GTV BONNET Drg No.: 23T4500102_C Heat No.: GTA-369-2'), '18" X 150# GTV BONNET')
+
+	def test_supplier_name_typo_and_legal_words(self):
+		score = matching.supplier_name_score
+		key = matching.company_key
+		self.assertGreaterEqual(score(key("Everest Tools & Hardware Stores"), key("Everst Tools & Hardware S Tores")), 90)
+		self.assertEqual(key("PRECISE TECHNOCAST PVT. LTD."), key("Precise Technocast Private Limited"))
+		self.assertLess(score(key("Atul Technocast Pvt Ltd"), key("Precise Technocast Private Limited")), 90)
+
+	def test_drawing_number_with_scanned_letters(self):
+		line = {"description": "RF FBV BODY Cust, Drg. No : BE023G001001 REV.00"}
+		self.assertTrue(matching.drawing_matches("BE023G00100I", line))
+		self.assertTrue(matching.drawing_matches("BE023G00100I", {"description": "Drg No BE023G00100"}))
+		self.assertFalse(matching.drawing_matches("BE023G02100I", line))
+
+	def test_rf_and_bw_are_different_items(self):
+		read = '2" X 300# RF FBV BODY'
+		self.assertEqual(matching.conflict_penalty(read, ['2-FBV 2" 300# RF BODY A216 WCB']), 0)
+		self.assertGreater(matching.conflict_penalty(read, ['2-FBV 2" 300# BW(40) BODY A216 WCB']), 0)
+
+	def test_piece_units_are_the_same(self):
+		from docvision.invoice_bot.processor import same_uom
+
+		self.assertTrue(same_uom("Pcs", "Nos"))
+		self.assertTrue(same_uom("SETS", "Set"))
+		self.assertFalse(same_uom("Kg", "Nos"))
+
+	def test_cut_item_names_inside_one_po(self):
+		# ERP item names cut short; the invoice prints the full wording.
+		po_lines = [
+			po_line("a", "EC", '4496 2 FBV 1" 150# RF END C', 5, "PO-A", uom="Kg"),
+			po_line("b", "BD", '4496 2 FBV 1" 150# RF BODY CF3M (KG)', 5, "PO-A", uom="Kg"),
+		]
+		lines = [
+			{"description": '4496 2 FBV 1" 150# RF END COVER CF3M (KG)', "qty": 5, "uom": "Kg", "_po": "PO-A"},
+			{"description": '4496 2 FBV 1" 150# RF BODY CF3M', "qty": 5, "uom": "Kg", "_po": "PO-A"},
+		]
+		matching.match_lines_to_po(lines, po_lines, threshold=45, preferred_po="PO-A")
+		self.assertEqual([l.get("item_code") for l in lines], ["EC", "BD"])
+		self.assertEqual(matching.complete_cut_words("RF END C", "RF END COVER CF3M"), "RF END COVER")
+
+	def test_clash_rules_an_item_out_even_with_a_low_bar(self):
+		po_lines = [po_line("a", "EC3M", '2-FBV 1" 150# RF END COVER A351 CF3M', 5, uom="Kg")]
+		lines = [{"description": '2 FBV 1" 150# RF END COVER CF8M', "qty": 5, "uom": "Kg"}]
+		matching.match_lines_to_po(lines, po_lines, threshold=45)
+		self.assertFalse(lines[0].get("matched"))
+
+	def test_po_number_shape_and_missing_po_message(self):
+		from docvision.invoice_bot.processor import missing_po_message
+
+		self.assertTrue(matching.looks_like_our_po("PO NO: SD2600440 DT 05/08"))
+		self.assertFalse(matching.looks_like_our_po("PD0211/26-27"))
+		text = missing_po_message({"SD2611111": ["2", "3"]})
+		self.assertIn("SD2611111", text)
+		self.assertIn("line 2, 3", text)
+		self.assertIn("not added", text)
+
+	def test_misread_separator_is_still_a_duplicate(self):
+		from docvision.invoice_bot import receipt
+
+		rows = [frappe._dict(name="PR-1", bill_no="GST/26-27/199")]
+		with (
+			patch.object(receipt.frappe.db, "get_value", return_value=None),
+			patch.object(receipt.frappe, "get_all", return_value=rows),
+		):
+			self.assertEqual(receipt.find_existing_receipt("Prathana", "GSTI26-27/199"), "PR-1")
+			self.assertIsNone(receipt.find_existing_receipt("Prathana", "GST/26-27/200"))
+
+	def test_leading_zero_is_still_a_duplicate(self):
+		from docvision.invoice_bot import receipt
+
+		rows = [frappe._dict(name="PR-2", supplier_delivery_note="G/602/26-27")]
+		with (
+			patch.object(receipt.frappe.db, "get_value", return_value=None),
+			patch.object(receipt.frappe, "get_all", return_value=rows) as get_all,
+		):
+			self.assertEqual(receipt.find_existing_receipt("Gold Techno Art", "G/0602/26-27"), "PR-2")
+			self.assertEqual(get_all.call_args_list[0].kwargs["filters"]["bill_no"], ["like", "%602%"])
+			self.assertIsNone(receipt.find_existing_receipt("Gold Techno Art", "G/0603/26-27"))
+
+
 class TestExtraction(UnitTestCase):
 	def _png(self, size=(3000, 1000)):
 		buffer = io.BytesIO()
@@ -115,6 +367,53 @@ class TestExtraction(UnitTestCase):
 		page.save(buffer, format="PDF", save_all=True, append_images=[page, page])
 		_b64, pages = to_jpeg_base64(buffer.getvalue(), "application/pdf")
 		self.assertEqual(pages, 3)
+
+	def test_pdf_gives_one_image_per_page_up_to_the_limit(self):
+		page = Image.new("RGB", (800, 1000), "white")
+		buffer = io.BytesIO()
+		page.save(buffer, format="PDF", save_all=True, append_images=[page] * 6)
+		images, total = to_jpeg_pages(buffer.getvalue(), "application/pdf")
+		self.assertEqual((len(images), total), (5, 7))
+
+	def test_extra_pages_are_added_after_the_first_image(self):
+		class Agent:
+			def __init__(self):
+				self.messages = [
+					frappe._dict(type="system", content_type="text", content="prompt"),
+					frappe._dict(type="human", content_type="image", content="base64:{image_b64}"),
+				]
+
+			def append(self, _field, row):
+				self.messages.append(frappe._dict(row))
+
+		agent = Agent()
+		add_page_messages(agent, 3)
+		self.assertEqual(
+			[row.content for row in agent.messages],
+			["prompt", "base64:{image_b64}", "base64:{page_2_b64}", "base64:{page_3_b64}"],
+		)
+
+	def test_store_instructions_and_answer_reach_the_ai(self):
+		from docvision.invoice_bot import extraction
+
+		seen = {}
+
+		class Service:
+			def __init__(self, agent_doc):
+				self.agent_doc = frappe._dict(llm="test-llm")
+
+			def invoke(self, query, **kwargs):
+				seen["query"] = query
+				return {"is_invoice": True, "items": [{"description": "x", "qty": 1}]}
+
+		with (
+			patch("finbyzai.ai.agent.agent_service.AgentService", Service),
+			patch.object(frappe, "get_doc", return_value=frappe._dict(messages=[])),
+		):
+			extraction.read_invoice("Agent", "img", caption="Skip row 3", question="Which row?", answer="Row 3")
+		self.assertIn("Skip row 3", seen["query"])
+		self.assertIn("You asked the store: Which row?", seen["query"])
+		self.assertIn("The store answered: Row 3", seen["query"])
 
 	def test_bad_files_give_a_plain_message(self):
 		with self.assertRaises(ExtractionError):
@@ -173,6 +472,101 @@ class TestReviewFixes(UnitTestCase):
 		page.save(buffer, format="PDF", resolution=72)  # a page 9000 points wide
 		b64, _pages = to_jpeg_base64(buffer.getvalue(), "application/pdf")
 		self.assertLessEqual(max(Image.open(io.BytesIO(base64.b64decode(b64))).size), 2400)
+
+
+class TestCodeReviewFixes(UnitTestCase):
+	"""Cases from reports/Docvision_Invoice_Bot_Code_Review.md (21 Dec 2026)."""
+
+	def test_zero_less_drawing_match_does_not_pick_between_two_items(self):
+		self.assertEqual(matching.drawing_matches("23T4500140_C", {"description": "BODY 23T4500104_C"}), matching.DRAWING_LOOSE)
+		po_lines = [
+			frappe._dict(po_line("a", "BODY-104", "GTV BODY CASTING", 1, "PO-A"), drawing_no="23T4500104_C"),
+			frappe._dict(po_line("b", "BODY-140", "GTV BODY CASTING", 1, "PO-B"), drawing_no="23T4500140_C"),
+		]
+		lines = [{"description": "GTV BODY CASTING Drg No.: 23T4500104_C", "qty": 1, "uom": "Nos"}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		self.assertEqual(lines[0].get("item_code"), "BODY-104")
+		# Only the zero-less look-alike is open: not taken at 100 without a check.
+		lines = [{"description": "GTV BODY CASTING Drg No.: 23T4500104_C", "qty": 1, "uom": "Nos"}]
+		matching.match_lines_to_po(lines, po_lines[1:], threshold=70)
+		self.assertEqual(lines[0].get("_by_drawing_loose"), {"BODY-140"})
+
+	def test_nos_with_pieces_filled_is_not_booked_as_kg(self):
+		po_lines = [po_line("w", "WD", 'GTV 18" 150# WEDGE (FLEXIBLE) A216 WCB', 370, uom="Kg", stock_uom="Nos", conversion_factor=5 / 370)]
+		lines = [{"description": '18"X150# GTV (FLEXIBLE) WEDGE', "qty": 5, "uom": "Nos", "pieces": 5, "rate": 140, "amount": 51800}]
+		matching.match_lines_to_po(lines, po_lines, threshold=70)
+		(allocation,) = lines[0]["allocations"]
+		self.assertEqual((allocation["qty"], allocation["pieces"]), (370, 5))
+
+	def test_supplier_order_number_in_line_po_field_is_ignored(self):
+		from docvision.invoice_bot import processor
+
+		lines = [{"line_no": 1, "description": "BODY", "po_no": "PD0211/26-27"}]
+		with patch.object(matching, "find_purchase_order", return_value=None) as find:
+			processor.resolve_line_pos(lines, "Precise")
+		find.assert_not_called()
+		self.assertNotIn("_po_missing", lines[0])
+
+	def test_gstin_fallback_picks_the_closest_of_two_same_name_suppliers(self):
+		suppliers = [
+			frappe._dict(name="ACME-GJ", supplier_name="Acme Castings", gstin="24AAACA1234A1Z5"),
+			frappe._dict(name="ACME-MH", supplier_name="Acme Castings", gstin="27AAACA1234A1Z5"),
+		]
+		with (
+			patch.object(matching.frappe.db, "get_value", return_value=None),
+			patch.object(matching.frappe.db, "sql", return_value=[]),
+			patch.object(matching.frappe, "get_all", return_value=suppliers),
+		):
+			self.assertEqual(matching.match_supplier("ACME CASTINGS PVT LTD", "27AAACA1234A1Z6")[0], "ACME-MH")
+			# One character off both: no guess.
+			self.assertIsNone(matching.match_supplier("ACME CASTINGS PVT LTD", "25AAACA1234A1Z5")[0])
+
+	def test_auto_submit_holds_a_receipt_that_needs_checking(self):
+		from docvision.invoice_bot import processor
+
+		request = frappe._dict(items_matched=2, items_read=2, instructions_applied=None, invoice_total=1000)
+		pr = frappe._dict(grand_total=1000, flags=frappe._dict(dropped_charges=None))
+		clean = [{"matched": 1, "note": None}, {"matched": 1, "note": "Matched by drawing number."}]
+		self.assertEqual(processor.review_reasons(request, clean, pr, {}), [])
+		unsure = [{"matched": 1, "note": "Closest item in PO X (names differ). Check it.", "_review": True}]
+		self.assertEqual(processor.review_reasons(request, unsure, pr, {}), ["some lines need checking"])
+		pr.grand_total = 900
+		self.assertIn("the receipt total differs from the invoice", processor.review_reasons(request, clean, pr, {}))
+
+	def test_every_warning_note_holds_auto_submit(self):
+		"""UOM mismatch, another PO than printed and qty over the PO must keep the receipt a draft."""
+		from docvision.invoice_bot import processor
+
+		def matched(**extra):
+			po = po_line("p", "BODY-3", "BODY 3 150 WCB", 10, "SD2600002")
+			line = {
+				"line_no": 1, "description": "BODY", "qty": 5, "uom": "Nos", "matched": 1, "match_score": 100,
+				"item_code": "BODY-3", "purchase_order": "SD2600002", "_po_line": po,
+				"allocations": [{"po_line": po, "qty": 5, "pieces": 0}],
+			}
+			line.update(extra)
+			return line
+
+		cases = {
+			"uom": matched(uom="Kg"),
+			"other po": matched(_po="SD2600001"),
+			"over": matched(_over=True),
+			"clean": matched(),
+			"info only": matched(_weight_from="amount", _weight=5),
+		}
+		settings = frappe._dict(po_item_match_threshold=70, match_open_purchase_orders=0)
+		with (
+			patch.object(matching, "get_open_po_lines", return_value=[]),
+			patch.object(processor.frappe.db, "get_single_value", return_value="Yes"),
+		):
+			processor.match_items(list(cases.values()), settings, "Supplier", None)
+		self.assertEqual({k for k, line in cases.items() if line.get("_review")}, {"uom", "other po", "over"})
+
+		request = frappe._dict(items_matched=1, items_read=1, instructions_applied=None, invoice_total=0)
+		pr = frappe._dict(grand_total=0, flags=frappe._dict(dropped_charges=None))
+		for key in ("uom", "other po", "over"):
+			self.assertEqual(processor.review_reasons(request, [cases[key]], pr, {}), ["some lines need checking"], key)
+		self.assertEqual(processor.review_reasons(request, [cases["clean"], cases["info only"]], pr, {}), [])
 
 
 class TestUsageCost(UnitTestCase):
@@ -431,7 +825,110 @@ class TestWebhook(IntegrationTestCase):
 		self.post(update)
 		self.assertFalse(self.queued or self.sent)
 
+	def waiting_request(self):
+		self.allow()
+		self.post(self.message(2, document={"file_id": "p", "mime_type": "application/pdf", "file_name": "inv.pdf"}, caption="skip that row"))
+		name = self.queued[0]["request_name"]
+		frappe.db.set_value("Invoice Bot Request", name, {"status": "Waiting for Answer", "bot_question": "Which row?"})
+		return name
 
+	def test_caption_is_kept_as_instructions(self):
+		name = self.waiting_request()
+		request = frappe.get_doc("Invoice Bot Request", name)
+		self.assertEqual((request.caption, request.telegram_file_id), ("skip that row", "p"))
+
+	def test_typed_answer_reads_the_invoice_again(self):
+		name = self.waiting_request()
+		self.post(self.message(3, text="row 3"))
+		self.assertEqual(len(self.queued), 1)
+		self.assertEqual((self.queued[0]["request_name"], self.queued[0]["file_id"]), (name, "p"))
+		self.assertEqual(frappe.db.get_value("Invoice Bot Request", name, ["status", "user_answer"]), ("Queued", "row 3"))
+
+	def test_text_with_no_open_question_gets_help(self):
+		self.allow()
+		self.post(self.message(2, text="hello"))
+		self.assertFalse(self.queued)
+		self.assertIn("caption", self.sent[0])
+
+	def test_new_invoice_drops_the_open_question(self):
+		name = self.waiting_request()
+		self.post(self.message(3, document={"file_id": "q", "mime_type": "application/pdf", "file_name": "b.pdf"}))
+		self.assertEqual(frappe.db.get_value("Invoice Bot Request", name, "status"), "Failed")
+		self.assertEqual(len(self.queued), 1)
+
+	def test_question_buttons(self):
+		name = self.waiting_request()
+		with patch("docvision.invoice_bot.telegram.answer_callback") as toast, patch("docvision.invoice_bot.telegram.edit_buttons"):
+			self.post(self.tap(f"iq:go:{name}", 111))  # someone else
+			self.assertIn("not yours", toast.call_args[0][1])
+			self.assertFalse(self.queued)
+
+			self.post(self.tap(f"iq:go:{name}"))
+			self.assertEqual(self.queued[0]["as_printed"], True)
+			self.assertEqual(self.queued[0]["file_id"], "p")
+
+			frappe.db.set_value("Invoice Bot Request", name, "status", "Waiting for Answer")
+			self.post(self.tap(f"iq:cancel:{name}"))
+			self.assertEqual(frappe.db.get_value("Invoice Bot Request", name, "status"), "Failed")
+
+
+class TestWithoutHub(IntegrationTestCase):
+	"""A finbyzai before 16.2.0 has no hub: no AI Function doctype and no ai_function field."""
+
+	def setUp(self):
+		from docvision.invoice_bot import setup
+
+		real_exists, real_meta = frappe.db.exists, frappe.get_meta
+
+		def exists(doctype, name=None, *args, **kwargs):
+			if (doctype, name) == ("DocType", "AI Function"):
+				return None
+			return real_exists(doctype, name, *args, **kwargs)
+
+		def get_meta(doctype, *args, **kwargs):
+			if doctype == "AI Agent":
+				return frappe._dict(has_field=lambda field: field != "ai_function")
+			return real_meta(doctype, *args, **kwargs)
+
+		self.agent = setup.AGENT_NAME
+		for target, new in (("exists", exists), ("get_meta", get_meta)):
+			patcher = patch.object(frappe.db if target == "exists" else frappe, target, new)
+			patcher.start()
+			self.addCleanup(patcher.stop)
+		# any import of the hub fails, as it does on that version
+		blocked = patch.dict("sys.modules", {"finbyzai.hub": None})
+		blocked.start()
+		self.addCleanup(blocked.stop)
+
+	def test_setup_does_not_need_the_hub(self):
+		from docvision.invoice_bot import setup
+
+		self.assertIsNone(setup._ensure_function())
+		setup._link_unchanged_agent(None)
+
+	def test_every_page_is_read_by_the_agent(self):
+		from docvision.invoice_bot import extraction
+
+		self.assertEqual(extraction.pages_supported(self.agent), extraction.MAX_PAGES)
+		agent = frappe._dict(
+			llm="openai/gpt-4.1",
+			messages=[frappe._dict(type="human", content_type="image", content="base64:{image_b64}")],
+		)
+		agent.append = lambda field, row: agent[field].append(frappe._dict(row))
+		output = {"is_invoice": True, "items": [{"description": "Body casting", "qty": 2}]}
+		with (
+			patch.object(extraction.frappe, "get_doc", return_value=agent),
+			patch("finbyzai.ai.agent.agent_service.AgentService") as service,
+		):
+			service.return_value.invoke.return_value = output
+			service.return_value.agent_doc = agent
+			data, model = extraction.read_invoice(self.agent, ["AAAA", "BBBB"])
+		sent = service.return_value.invoke.call_args.kwargs
+		self.assertEqual((sent["image_b64"], sent["page_2_b64"]), ("AAAA", "BBBB"))
+		self.assertEqual((data["items"][0]["description"], model), ("Body casting", "openai/gpt-4.1"))
+
+
+@unittest.skipUnless(find_spec("finbyzai.hub"), "the installed finbyzai has no hub")
 class TestHubReader(IntegrationTestCase):
 	"""The reading runs as the hub AI Function supplier_invoice_reader (TASK41818)."""
 
@@ -488,7 +985,8 @@ class TestHubReader(IntegrationTestCase):
 			data, model = extraction.read_invoice(setup.AGENT_NAME, "AAAA", caption="urgent", tracker=tracker)
 		name, inputs = run.call_args.args
 		self.assertEqual(name, setup.FUNCTION_NAME)
-		self.assertEqual(inputs["image_url"], "data:image/jpeg;base64,AAAA")
+		self.assertEqual(inputs["image_urls"], ["data:image/jpeg;base64,AAAA"])
+		self.assertNotIn("pages", inputs["query"])
 		self.assertIn("urgent", inputs["query"])
 		self.assertEqual([item["description"] for item in data["items"]], ["Ball valve 2in"])
 		self.assertEqual(model, "openrouter/openai/gpt-4.1")
@@ -503,3 +1001,56 @@ class TestHubReader(IntegrationTestCase):
 			with self.assertRaises(ExtractionError):
 				extraction.read_invoice(setup.AGENT_NAME, "A" * 100)
 		run.assert_not_called()
+
+	def _pdf(self, pages):
+		page = Image.new("RGB", (800, 1000), "white")
+		buffer = io.BytesIO()
+		page.save(buffer, format="PDF", save_all=True, append_images=[page] * (pages - 1))
+		return buffer.getvalue()
+
+	def test_three_page_pdf_sends_three_images_through_the_function(self):
+		from docvision.invoice_bot import extraction, setup
+
+		agent = self.linked_agent()
+		self.assertEqual(extraction.pages_supported(agent), extraction.MAX_PAGES)
+		images, total = to_jpeg_pages(self._pdf(3), "application/pdf", extraction.pages_supported(agent))
+		self.assertEqual((len(images), total), (3, 3))
+		output = {"is_invoice": True, "items": [{"description": "Body casting", "qty": 2}]}
+		with patch("finbyzai.hub.functions.run_function", return_value={"output": output, "ai_call": None}) as run:
+			data, _model = extraction.read_invoice(agent, images)
+		run.assert_called_once()
+		name, inputs = run.call_args.args
+		self.assertEqual(name, setup.FUNCTION_NAME)
+		self.assertNotIn("image_url", inputs)
+		self.assertEqual(inputs["image_urls"], [f"data:image/jpeg;base64,{image}" for image in images])
+		self.assertIn("It has 3 pages", inputs["query"])
+		self.assertEqual(data["items"][0]["description"], "Body casting")
+
+	def test_pages_over_the_total_size_are_refused_before_the_call(self):
+		from docvision.invoice_bot import extraction
+
+		agent = self.linked_agent()
+		with patch("finbyzai.hub.functions.run_function") as run, patch("finbyzai.hub.functions.MAX_TOTAL_IMAGE_URL_LENGTH", 100):
+			with self.assertRaises(ExtractionError):
+				extraction.read_invoice(agent, ["A" * 40, "A" * 40])
+		run.assert_not_called()
+
+	def test_older_hub_reads_one_page_with_image_url(self):
+		from finbyzai.hub import functions
+
+		from docvision.invoice_bot import extraction
+
+		agent = self.linked_agent()
+		limit = functions.MAX_IMAGE_URLS
+		del functions.MAX_IMAGE_URLS  # a hub from before image_urls
+		self.addCleanup(setattr, functions, "MAX_IMAGE_URLS", limit)
+		self.assertEqual(extraction.pages_supported(agent), 1)
+		output = {"is_invoice": True, "items": []}
+		with patch("finbyzai.hub.functions.run_function", return_value={"output": output, "ai_call": None}) as run:
+			extraction.read_invoice(agent, ["AAAA"])
+			_name, inputs = run.call_args.args
+			self.assertEqual(inputs["image_url"], "data:image/jpeg;base64,AAAA")
+			self.assertNotIn("image_urls", inputs)
+			with self.assertRaises(frappe.ValidationError):
+				extraction.read_invoice(agent, ["AAAA", "BBBB"])
+		self.assertEqual(run.call_count, 1)

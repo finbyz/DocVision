@@ -35,6 +35,13 @@
   "po_no_read",
   "purchase_order",
   "invoice_total",
+  "instructions_section",
+  "caption",
+  "instructions_applied",
+  "column_break_instr",
+  "bot_question",
+  "user_answer",
+  "telegram_file_id",
   "items_section",
   "items",
   "reply_section",
@@ -61,7 +68,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Status",
-   "options": "Queued\nProcessing\nCompleted\nNeeds Review\nFailed\nDuplicate",
+   "options": "Queued\nProcessing\nWaiting for Answer\nCompleted\nNeeds Review\nFailed\nDuplicate",
    "read_only": 1
   },
   {
@@ -190,6 +197,47 @@
    "fieldtype": "Float",
    "label": "Invoice Total Read",
    "read_only": 1
+  },
+  {
+   "fieldname": "instructions_section",
+   "fieldtype": "Section Break",
+   "label": "Store Instructions"
+  },
+  {
+   "fieldname": "caption",
+   "fieldtype": "Small Text",
+   "label": "Instructions (caption)",
+   "read_only": 1,
+   "description": "Text the store typed with the invoice in Telegram."
+  },
+  {
+   "fieldname": "instructions_applied",
+   "fieldtype": "Small Text",
+   "label": "Instructions Applied",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_instr",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bot_question",
+   "fieldtype": "Small Text",
+   "label": "Bot Question",
+   "read_only": 1
+  },
+  {
+   "fieldname": "user_answer",
+   "fieldtype": "Small Text",
+   "label": "User Answer",
+   "read_only": 1
+  },
+  {
+   "fieldname": "telegram_file_id",
+   "fieldtype": "Data",
+   "label": "Telegram File ID",
+   "read_only": 1,
+   "hidden": 1
   },
   {
    "fieldname": "items_section",
