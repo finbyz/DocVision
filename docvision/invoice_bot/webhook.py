@@ -13,7 +13,12 @@ from frappe.utils import add_to_date, now_datetime
 from docvision.invoice_bot import telegram
 from docvision.invoice_bot.telegram import esc
 
-SUPPORTED_DOCUMENT_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
+SUPPORTED_DOCUMENT_TYPES = {
+	"application/pdf": ".pdf",
+	"image/jpeg": ".jpg",
+	"image/png": ".png",
+	"image/webp": ".webp",
+}
 ACTIVE_STATUSES = ("Queued", "Processing")
 MAX_PENDING_USERS = 100  # strangers waiting for approval; more are refused without a record
 STALE_AFTER_MINUTES = 20  # longer than the 15 minute processing job timeout
@@ -188,10 +193,13 @@ def get_attachment(message):
 
 	document = message.get("document")
 	if document and (document.get("mime_type") or "").lower() in SUPPORTED_DOCUMENT_TYPES:
+		mime_type = document["mime_type"].lower()
+		# The sender chooses the file name: keep its stem, but never an extension such as .html
+		stem = (document.get("file_name") or "").rsplit(".", 1)[0] or f"telegram-file-{message.get('message_id')}"
 		return {
 			"file_id": document["file_id"],
-			"file_name": document.get("file_name") or f"telegram-file-{message.get('message_id')}",
-			"mime_type": document["mime_type"].lower(),
+			"file_name": stem[:100] + SUPPORTED_DOCUMENT_TYPES[mime_type],
+			"mime_type": mime_type,
 		}
 	return None
 
