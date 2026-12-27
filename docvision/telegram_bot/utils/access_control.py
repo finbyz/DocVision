@@ -14,6 +14,7 @@ from docvision.telegram_bot.utils.logging import log_exception
 PARENT = "Telegram Setting"
 CHILD = "Telegram Bot User"
 FIELD = "allowed_users"
+MAX_PENDING = 100  # strangers waiting for approval; more are refused without a row
 
 
 def check_bot_access(telegram_id, chat_id=None, user_name=None):
@@ -53,6 +54,9 @@ def check_bot_access(telegram_id, chat_id=None, user_name=None):
 def add_pending_user(telegram_id, user_name=None):
     """Append a row with access off, without saving Telegram Setting (saving it re-registers the webhook)."""
     try:
+        pending = {"parent": PARENT, "parentfield": FIELD, "allow_access": 0}
+        if frappe.db.count(CHILD, pending) >= MAX_PENDING:
+            return
         idx = (frappe.db.count(CHILD, {"parent": PARENT, "parentfield": FIELD}) or 0) + 1
         doc = frappe.get_doc(
             {

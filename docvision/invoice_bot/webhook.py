@@ -15,6 +15,7 @@ from docvision.invoice_bot.telegram import esc
 
 SUPPORTED_DOCUMENT_TYPES = {"application/pdf", "image/jpeg", "image/png", "image/webp"}
 ACTIVE_STATUSES = ("Queued", "Processing")
+MAX_PENDING_USERS = 100  # strangers waiting for approval; more are refused without a record
 STALE_AFTER_MINUTES = 20  # longer than the 15 minute processing job timeout
 
 HELP_TEXT = (
@@ -165,6 +166,8 @@ def get_or_create_bot_user(sender):
 			"allow_access": 0,
 		}
 	)
+	if frappe.db.count("Invoice Bot User", {"allow_access": 0}) >= MAX_PENDING_USERS:
+		return doc  # not saved; it has no access, so the sender is only told their ID
 	try:
 		doc.insert(ignore_permissions=True)
 	except frappe.DuplicateEntryError:
