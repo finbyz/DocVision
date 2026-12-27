@@ -100,8 +100,8 @@ def functions():
 			"prompt": FUNCTION_NAME,
 			"output_schema": OUTPUT_SCHEMA,
 			"temperature": 0,
-			"max_tokens": 8000,
-			"timeout": 180,
+			"max_tokens": 16000,  # 5 pages of item lines
+			"timeout": 300,
 			"models": list(PREFERRED_LLMS),  # Flow Models carry the old LLM names
 			"description": "Reads a supplier invoice or delivery challan image for the Invoice Bot.",
 		}

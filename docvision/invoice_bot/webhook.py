@@ -27,7 +27,7 @@ STALE_AFTER_MINUTES = 20  # longer than the 15 minute processing job timeout
 HELP_TEXT = (
 	"Send a photo or PDF of <b>one supplier invoice</b>. I will create a Purchase Receipt "
 	"against the supplier's Purchase Order and reply with its number.\n\n"
-	"• One page, one invoice at a time. Wait for my reply before sending the next one.\n"
+	"• One invoice at a time, up to 5 pages in one PDF. Wait for my reply before sending the next one.\n"
 	"• For best reading, send the photo <b>as a file</b> (📎 → File) so Telegram does not compress it.\n"
 	"• To give instructions (skip a row, change a qty, use another PO), type them in the <b>caption</b> "
 	"when you attach the invoice.\n"
