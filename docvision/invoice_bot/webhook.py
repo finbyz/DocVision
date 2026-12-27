@@ -32,7 +32,7 @@ def receive_update():
 	settings = frappe.get_single("Invoice Bot Settings")
 	secret = settings.get_password("webhook_secret", raise_exception=False) or ""
 	header = frappe.get_request_header("X-Telegram-Bot-Api-Secret-Token") or ""
-	if not secret or not hmac.compare_digest(secret, header):
+	if not secret or not hmac.compare_digest(secret.encode(), header.encode()):
 		frappe.local.response.http_status_code = 403
 		return {"ok": False}
 

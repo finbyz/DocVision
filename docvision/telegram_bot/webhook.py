@@ -21,7 +21,7 @@ def webhook_secret(bot_token):
     return hashlib.sha256(f"docvision-telegram-webhook:{bot_token}".encode()).hexdigest()
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist(allow_guest=True, methods=["POST"])
 def telegram_webhook():
     """Main webhook endpoint for Telegram.
 
@@ -30,7 +30,7 @@ def telegram_webhook():
     """
     bot_token = frappe.get_single("Telegram Setting").get_password("telegram_bot_token", raise_exception=False)
     received = frappe.get_request_header("X-Telegram-Bot-Api-Secret-Token") or ""
-    if not bot_token or not hmac.compare_digest(received, webhook_secret(bot_token)):
+    if not bot_token or not hmac.compare_digest(received.encode(), webhook_secret(bot_token).encode()):
         frappe.local.response["http_status_code"] = 403
         return {"status": "error", "message": "Forbidden"}
 
