@@ -110,6 +110,26 @@ class TestFormatters(TestCase):
         "docvision.telegram_bot.utils.formatters.frappe.utils.get_url",
         return_value="https://erp.example.com",
     )
+    def test_card_text_cannot_add_markup(self, _get_url):
+        contact = SimpleNamespace(
+            name="A & B/1",
+            first_name="<a href='https://evil.example'>Click</a>",
+            last_name=None,
+            email_ids=[],
+            phone_nos=[],
+            company_name="Smith & Sons <Pvt>",
+        )
+        message = format_contact_created_with_party_message(contact, "Customer", "O'Neil & Co", "O'Neil & Co")
+
+        self.assertNotIn("<a href='https://evil.example'>", message)
+        self.assertIn("Smith &amp; Sons &lt;Pvt&gt;", message)
+        self.assertIn("/app/contact/A%20%26%20B%2F1'", message)
+        self.assertIn("/app/customer/O%27Neil%20%26%20Co'", message)
+
+    @patch(
+        "docvision.telegram_bot.utils.formatters.frappe.utils.get_url",
+        return_value="https://erp.example.com",
+    )
     def test_new_lead_and_contact_message(self, _get_url):
         lead = SimpleNamespace(
             name="LEAD-0001",

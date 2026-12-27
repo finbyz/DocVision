@@ -5,6 +5,7 @@ Handles private and group messages
 from docvision.telegram_bot.services.telegram_service import send_telegram_message, get_telegram_image_data_url
 from docvision.telegram_bot.services.ai_service import process_business_card_with_context
 from docvision.telegram_bot.services.contact_service import process_contact_or_lead
+from docvision.telegram_bot.utils.formatters import esc
 from docvision.telegram_bot.utils.logging import log_exception
 from docvision.telegram_bot.utils.validators import is_valid_extraction
 
@@ -18,7 +19,7 @@ def handle_private_message(message, chat_id):
         if message.get('text') == '/start':
             send_telegram_message(
                 chat_id,
-                f"Hello {user_name}!\n\nSend me a business card image."
+                f"Hello {esc(user_name)}!\n\nSend me a business card image."
             )
             return {"status": "ok"}
         
