@@ -24,28 +24,28 @@ Copy text as printed on the card. Use an empty string or an empty list when a va
 Never guess or invent values."""
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def extract_data_from_image(file_id):
 	"""Scan Card on the Contact list."""
 	frappe.has_permission("Contact", "create", throw=True)
 	return to_contact(extract_card(file_id))
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def extract_lead_from_image(file_id):
 	"""Scan Card on the Lead list."""
 	frappe.has_permission("Lead", "create", throw=True)
 	return to_lead(extract_card(file_id))
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def extract_customer_from_image(file_id):
 	"""Scan Card on the Customer list."""
 	frappe.has_permission("Customer", "create", throw=True)
 	return to_party(extract_card(file_id), "Customer")
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def extract_supplier_from_image(file_id):
 	"""Scan Card on the Supplier list."""
 	frappe.has_permission("Supplier", "create", throw=True)

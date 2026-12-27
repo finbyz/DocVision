@@ -37,7 +37,7 @@ def get_webhook_url():
 	return f"{host}/api/method/{WEBHOOK_METHOD}"
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def register_webhook():
 	"""Point the Telegram bot at this site and store the bot username."""
 	frappe.only_for("System Manager")
@@ -66,7 +66,7 @@ def register_webhook():
 	return {"bot_username": me.get("username"), "webhook_url": url}
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_ai_agent():
 	"""Create the Supplier Invoice Reader agent if the install patch could not."""
 	frappe.only_for("System Manager")
