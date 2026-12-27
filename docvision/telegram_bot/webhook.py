@@ -21,6 +21,14 @@ def webhook_secret(bot_token):
     return hashlib.sha256(f"docvision-telegram-webhook:{bot_token}".encode()).hexdigest()
 
 
+def is_repeat(update_id):
+    """True when Telegram sends an update again because reading the card took too long."""
+    if update_id is None:
+        return False
+    key = frappe.cache.make_key(f"docvision_telegram_update:{update_id}")
+    return not frappe.cache.set(key, 1, nx=True, ex=24 * 60 * 60)
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def telegram_webhook():
     """Main webhook endpoint for Telegram.
@@ -60,6 +68,9 @@ def telegram_webhook():
                     "Ask your ERPNext admin to tick Allow Access for it in Telegram Setting > Allowed Users."
                 )
             return {"status": "ok", "message": "Not approved"}
+
+        if is_repeat(update_id):
+            return {"status": "ok", "message": "Already received"}
 
         # Route to appropriate handler
         if chat_type in ['group', 'supergroup', 'channel']:
