@@ -16,6 +16,29 @@ def like_text(value):
     return re.sub(r"([\\%_])", r"\\\1", value)
 
 
+def found(contact_name, with_domain):
+    """Lookup result for an existing Contact with its linked Customer, else its Lead, else no party."""
+    contact = frappe.get_doc("Contact", contact_name)
+    result = {
+        "status": "success",
+        "with_domain": with_domain,
+        "contact": contact,
+        "party_type": None,
+        "party_name": None,
+        "party_display": contact.first_name or contact.name,
+    }
+
+    customers = [link.link_name for link in contact.links if link.link_doctype == "Customer"]
+    leads = [link.link_name for link in contact.links if link.link_doctype == "Lead"]
+    if customers:
+        customer = frappe.get_doc("Customer", customers[0])
+        result.update(party_type="Customer", party_name=customer.name, party_display=customer.customer_name)
+    elif leads:
+        lead = frappe.get_doc("Lead", leads[-1])
+        result.update(party_type="Lead", party_name=lead.name, party_display=lead.lead_name or lead.company_name)
+    return result
+
+
 def get_contact_with_domain_or_email(data):
     """Find contact by email or company domain"""
     try:
@@ -38,49 +61,7 @@ def get_contact_with_domain_or_email(data):
             """, (primary_email,), as_dict=True)
             
             if contact:
-                contact_doc = frappe.get_doc("Contact", contact[0].parent)
-                
-                # Get linked party
-                customer_link = None
-                lead_link = None
-                
-                for link in contact_doc.links:
-                    if link.link_doctype == "Customer":
-                        customer_link = link
-                        break  # Prioritize Customer
-                    elif link.link_doctype == "Lead":
-                        lead_link = link
-                
-                if customer_link:
-                    customer = frappe.get_doc("Customer", customer_link.link_name)
-                    return {
-                        "status": "success",
-                        "with_domain": bool(company_domain),
-                        "contact": contact_doc,
-                        "party_type": "Customer",
-                        "party_name": customer.name,
-                        "party_display": customer.customer_name
-                    }
-                
-                if lead_link:
-                    lead = frappe.get_doc("Lead", lead_link.link_name)
-                    return {
-                        "status": "success",
-                        "with_domain": bool(company_domain),
-                        "contact": contact_doc,
-                        "party_type": "Lead",
-                        "party_name": lead.name,
-                        "party_display": lead.lead_name or lead.company_name
-                    }
-                    
-                return {
-                    "status": "success",
-                    "with_domain": bool(company_domain),
-                    "contact": contact_doc,
-                    "party_type": None,
-                    "party_name": None,
-                    "party_display": contact_doc.first_name or contact_doc.name
-                }
+                return found(contact[0].parent, bool(company_domain))
         
         # STEP 2: Check by phone (if email not found)
         if primary_phone:
@@ -94,48 +75,7 @@ def get_contact_with_domain_or_email(data):
             """, (normalized_phone,), as_dict=True)
             
             if contact:
-                contact_doc = frappe.get_doc("Contact", contact[0].parent)
-                
-                customer_link = None
-                lead_link = None
-                
-                for link in contact_doc.links:
-                    if link.link_doctype == "Customer":
-                        customer_link = link
-                        break
-                    elif link.link_doctype == "Lead":
-                        lead_link = link
-                
-                if customer_link:
-                    customer = frappe.get_doc("Customer", customer_link.link_name)
-                    return {
-                        "status": "success",
-                        "with_domain": bool(company_domain),
-                        "contact": contact_doc,
-                        "party_type": "Customer",
-                        "party_name": customer.name,
-                        "party_display": customer.customer_name
-                    }
-                
-                if lead_link:
-                    lead = frappe.get_doc("Lead", lead_link.link_name)
-                    return {
-                        "status": "success",
-                        "with_domain": bool(company_domain),
-                        "contact": contact_doc,
-                        "party_type": "Lead",
-                        "party_name": lead.name,
-                        "party_display": lead.lead_name or lead.company_name
-                    }
-                    
-                return {
-                    "status": "success",
-                    "with_domain": bool(company_domain),
-                    "contact": contact_doc,
-                    "party_type": None,
-                    "party_name": None,
-                    "party_display": contact_doc.first_name or contact_doc.name
-                }
+                return found(contact[0].parent, bool(company_domain))
         
         # STEP 3: Check by company domain (only if email AND phone not found)
         if company_domain and not primary_email:
@@ -158,48 +98,7 @@ def get_contact_with_domain_or_email(data):
                 """, (f"%@{domain}",), as_dict=True)
                 
                 if contacts:
-                    contact_doc = frappe.get_doc("Contact", contacts[0].name)
-                    
-                    customer_link = None
-                    lead_link = None
-                    
-                    for link in contact_doc.links:
-                        if link.link_doctype == "Customer":
-                            customer_link = link
-                            break
-                        elif link.link_doctype == "Lead":
-                            lead_link = link
-                    
-                    if customer_link:
-                        customer = frappe.get_doc("Customer", customer_link.link_name)
-                        return {
-                            "status": "success",
-                            "with_domain": True,
-                            "contact": contact_doc,
-                            "party_type": "Customer",
-                            "party_name": customer.name,
-                            "party_display": customer.customer_name
-                        }
-                    
-                    if lead_link:
-                        lead = frappe.get_doc("Lead", lead_link.link_name)
-                        return {
-                            "status": "success",
-                            "with_domain": True,
-                            "contact": contact_doc,
-                            "party_type": "Lead",
-                            "party_name": lead.name,
-                            "party_display": lead.lead_name or lead.company_name
-                        }
-                    
-                    return {
-                        "status": "success",
-                        "with_domain": True,
-                        "contact": contact_doc,
-                        "party_type": None,
-                        "party_name": None,
-                        "party_display": contact_doc.first_name or contact_doc.name
-                    }
+                    return found(contacts[0].name, True)
         
         # No match found
         return {
