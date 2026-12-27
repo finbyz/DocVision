@@ -6,7 +6,6 @@ import html
 from urllib.parse import quote
 
 import frappe
-from frappe import _
 
 
 def esc(value):

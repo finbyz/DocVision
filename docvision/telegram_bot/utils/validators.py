@@ -1,8 +1,6 @@
 """
 Validators for data validation
 """
-import frappe
-from frappe import _
 
 
 def is_valid_extraction(data):
