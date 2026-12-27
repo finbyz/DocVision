@@ -19,6 +19,18 @@ class TestTelegramLogging(TestCase):
     @patch("docvision.telegram_bot.utils.logging.frappe.log_error")
     @patch(
         "docvision.telegram_bot.utils.logging.frappe.get_traceback",
+        return_value="ConnectTimeout: /bot123456:AAE-secret_token/setWebhook?url=x",
+    )
+    def test_bot_token_in_a_traceback_is_redacted(self, _get_traceback, log_error):
+        log_exception("Telegram Send Error")
+
+        message = log_error.call_args.kwargs["message"]
+        self.assertNotIn("AAE-secret_token", message)
+        self.assertIn("/bot[redacted]/setWebhook", message)
+
+    @patch("docvision.telegram_bot.utils.logging.frappe.log_error")
+    @patch(
+        "docvision.telegram_bot.utils.logging.frappe.get_traceback",
         return_value="example traceback",
     )
     def test_log_exception_includes_traceback_and_safe_context(self, _get_traceback, log_error):

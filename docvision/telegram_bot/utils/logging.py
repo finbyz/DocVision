@@ -1,11 +1,14 @@
 """Safe, contextual logging helpers for the Telegram integration."""
 
 import json
+import re
 
 import frappe
 
 
 MAX_CONTEXT_LENGTH = 500
+# requests puts the full URL, and so the bot token, in the text of its network errors
+BOT_TOKEN_RE = re.compile(r"bot\d+(?::|%3A)[A-Za-z0-9_-]+", re.IGNORECASE)
 SENSITIVE_KEYS = {
     "access_key",
     "api_key",
@@ -38,6 +41,7 @@ def _sanitize(value, key=None):
 
 
 def _format_message(message, context):
+    message = BOT_TOKEN_RE.sub("bot[redacted]", str(message))
     safe_context = _sanitize(context)
     if not safe_context:
         return message
